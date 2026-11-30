@@ -7,8 +7,8 @@ Shared FreeCAD 1.0+ parametric primitives, headless script runner, geometry/coll
 | Script | Purpose |
 | :--- | :--- |
 | `freecad_runner.py` | Cross-platform headless FreeCAD Python locator (`Windows` / `macOS` / `Linux`, `FREECAD_PYTHON` override) and script dispatcher |
-| `enclosure_primitives.py` | Parametric FreeCAD `Part` builders (rounded shells, female pedestals, stacking standoffs, locking plugs, dovetail wings/keys, SMA D-holes, button plungers, TPU/rigid feet, calibration coupons) |
-| `verify_enclosure.py` | Automated manifold, boolean collision (`0.000 mm³`), port/vent corridor penetration, bed-adhesion flatness, minimum clearance, and floor/post integrity checker |
+| `enclosure_primitives.py` | Parametric FreeCAD `Part` builders (rounded shells, female pedestals, stacking standoffs, locking plugs, dovetail wings/keys, SMA D-holes, button plungers, TPU/rigid feet, calibration coupons) and paired `export_printable_part` / `export_step` / `export_assembly_step` exporters |
+| `verify_enclosure.py` | Automated manifold, boolean collision (`0.000 mm³`), port/vent corridor penetration, bed-adhesion flatness, minimum clearance, floor/post integrity, and `--stl-dir` / `--step-dir` parity checker |
 | `render_views.py` | Multi-angle Lambertian-shaded 3D PNG renderer (`exploded`, `single`, `front`, `side`, `rear`, `top`, `cluster`) |
 
 ## Prerequisites
