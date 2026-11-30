@@ -42,6 +42,13 @@ git subtree add --prefix=scripts https://github.com/Plopli/enclosure-cad-tools.g
 git subtree pull --prefix=scripts https://github.com/Plopli/enclosure-cad-tools.git main --squash
 ```
 
+## Used By (Enclosure Repositories)
+
+- [Plopli/rpi5-p33-monitor-mount-enclosure](https://github.com/Plopli/rpi5-p33-monitor-mount-enclosure) — Raspberry Pi 5 + 52Pi P33 (EP-0241) Monitor-Mount Enclosure (BenQ PD2720U VESA 100×100 twin-rail cradle)
+- [Plopli/rpi5-p33-wittypi5-enclosure](https://github.com/Plopli/rpi5-p33-wittypi5-enclosure) — Raspberry Pi 5 + 52Pi P33 + UUGear Witty Pi 5 3-tier enclosure
+- [Plopli/bpi-r4-enclosure](https://github.com/Plopli/bpi-r4-enclosure) — Banana Pi BPI-R4 (Main V1.1) 2-tier enclosure
+- [Plopli/enclosure-test-prints](https://github.com/Plopli/enclosure-test-prints) — Support-free FDM pin/socket, rabbet, dovetail, feet, and VESA fit-test calibration library
+
 ## License & Support
 
 Copyright © 2026 **Plopli**
