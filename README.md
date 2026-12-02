@@ -49,6 +49,10 @@ git subtree pull --prefix=scripts https://github.com/Plopli/enclosure-cad-tools.
 - [Plopli/bpi-r4-enclosure](https://github.com/Plopli/bpi-r4-enclosure) — Banana Pi BPI-R4 (Main V1.1) 2-tier enclosure
 - [Plopli/enclosure-test-prints](https://github.com/Plopli/enclosure-test-prints) — Support-free FDM pin/socket, rabbet, dovetail, feet, and VESA fit-test calibration library
 
+## AI-Assisted Creation
+
+The artifacts in this repository (parametric CAD scripts, 3D models, STL/STEP exports, verification scripts, renders, and documentation) were created using AI — specifically **Antigravity** with **Gemini** — under human direction and review.
+
 ## License & Support
 
 Copyright © 2026 **Plopli**
