@@ -7,8 +7,8 @@ Shared FreeCAD 1.0+ parametric primitives, headless script runner, geometry/coll
 | Script | Purpose |
 | :--- | :--- |
 | `freecad_runner.py` | Cross-platform headless FreeCAD Python locator (`Windows` / `macOS` / `Linux`, `FREECAD_PYTHON` override) and script dispatcher |
-| `enclosure_primitives.py` | Parametric FreeCAD `Part` builders (rounded shells, female pedestals, stacking standoffs, locking plugs, dovetail wings/keys, SMA D-holes, button plungers, TPU/rigid feet, calibration coupons) and paired `export_printable_part` / `export_step` / `export_assembly_step` exporters |
-| `verify_enclosure.py` | Automated manifold, boolean collision (`0.000 mm³`), port/vent corridor penetration, bed-adhesion flatness, minimum clearance, floor/post integrity, and `--stl-dir` / `--step-dir` parity checker |
+| `enclosure_primitives.py` | Parametric FreeCAD `Part` builders (rounded shells, female pedestals, stacking standoffs, locking plugs, dovetail wings/keys with optional `mouth_bevel`, Rev 3 locked `D1` Bayonet Cam lock helpers `make_dovetail_bayonet_socket`/`apply_dovetail_bayonet_socket`/`make_dovetail_key_bayonet`/`make_dovetail_bayonet_pin`/`dock_dovetail_bayonet_pin`, Rev 3 `Hardened S2` 3-jaw collet helpers `make_collet_female_pedestal`/`make_collet_stacking_standoff`/`make_collet_locking_plug`/`dock_collet_locking_plug`, `rev3_universal` profile, SMA D-holes, button plungers, TPU/rigid feet, calibration coupons) and paired `export_printable_part` / `export_step` / `export_assembly_step` exporters |
+| `verify_enclosure.py` | Automated manifold, boolean collision (`0.000 mm³`), port/vent corridor penetration, bed-adhesion flatness, minimum clearance, floor/post integrity, and `--stl-dir` / `--step-dir` parity checker, plus importable B-Rep assertion helpers (`assert_dovetail_wing_track`, `assert_dovetail_key_clearance`, `assert_d1_bayonet_kinematics`, `assert_collet_s2_geometry`) |
 | `render_views.py` | Multi-angle Lambertian-shaded 3D PNG renderer (`exploded`, `single`, `front`, `side`, `rear`, `top`, `cluster`) |
 
 ## Prerequisites
