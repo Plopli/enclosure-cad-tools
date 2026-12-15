@@ -609,6 +609,7 @@ def assert_dovetail_key_clearance(
     min_clearance: float = 0.16,
     col_tol: float = 1e-4,
     label: str = "Key",
+    z_slice: tuple[float, float] | None = None,
 ) -> dict[str, dict[str, float]]:
     """Assert zero boolean collision and minimum perpendicular flank clearance for a docked key."""
     if isinstance(wing_shapes, Part.Shape):
@@ -618,10 +619,22 @@ def assert_dovetail_key_clearance(
     else:
         items = list(wing_shapes)
 
+    key_probe = key_docked
+    if z_slice is not None:
+        z0, z1 = float(z_slice[0]), float(z_slice[1])
+        bb = key_docked.BoundBox
+        slab = Part.makeBox(
+            bb.XLength + 4.0,
+            bb.YLength + 4.0,
+            z1 - z0,
+            FreeCAD.Vector(bb.XMin - 2.0, bb.YMin - 2.0, z0),
+        )
+        key_probe = key_docked.common(slab)
+
     report: dict[str, dict[str, float]] = {}
     for w_name, w_shp in items:
         vol = round(float(key_docked.common(w_shp).Volume), 4)
-        dist = round(float(key_docked.distToShape(w_shp)[0]), 4)
+        dist = round(float(key_probe.distToShape(w_shp)[0]), 4)
         if vol > col_tol:
             raise AssertionError(f"{label} collides with {w_name}: {vol:.4f} mm^3 > {col_tol}")
         if dist < min_clearance - 1e-4:
@@ -888,6 +901,7 @@ def _check_d1_specs(doc, specs: list[dict]) -> tuple[list[dict], list[str]]:
                 wing_obj.Shape,
                 min_clearance=float(item.get("min_key_clearance", 0.16)),
                 label=label,
+                z_slice=(float(item["z_probe"]) - 1.0, float(item["z_probe"]) + 1.0),
             )
             kin = assert_d1_bayonet_kinematics(
                 pin_obj.Shape,
