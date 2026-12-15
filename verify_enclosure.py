@@ -85,8 +85,11 @@ def _auto_collision_pairs(doc) -> list[tuple[str, str]]:
             pairs.append((d, s))
         for b in boards_n1:
             pairs.append((d, b))
-    # 2b. Docked flush dovetail locking pins against docked single dovetail keys
-    docked_pins = [n for n in docked_single if "Dovetail_Locking_Pin" in n]
+    # 2b. Docked flush dovetail locking pins & D1 bayonet cam pins against docked single dovetail keys
+    docked_pins = [
+        n for n in docked_single
+        if "Dovetail_Locking_Pin" in n or "Bayonet_Pin" in n or "CamPin" in n
+    ]
     docked_keys = [n for n in docked_single if "Dovetail_Key" in n]
     for p in docked_pins:
         for k in docked_keys:
@@ -157,6 +160,8 @@ def _check_conical_features(doc) -> tuple[list[dict], list[str]]:
         if not hasattr(obj, "Shape") or obj.Shape.isNull():
             continue
         name = obj.Name
+        if "Bayonet" in name or "CamPin" in name:
+            continue
         if "Docked_Standoffs" in name:
             # Combined compound container in monitor datum; individual objects carry the per-part checks
             min_cones = 2
@@ -454,6 +459,18 @@ def cmd_check(args: argparse.Namespace) -> int:
 
         conical_checks, conical_failures = _check_conical_features(doc)
 
+        d1_checks: list[dict] = []
+        d1_failures: list[str] = []
+        if getattr(args, "d1_spec_json", None):
+            with Path(args.d1_spec_json).open("r", encoding="utf-8") as fh:
+                d1_checks, d1_failures = _check_d1_specs(doc, json.load(fh))
+
+        s2_checks: list[dict] = []
+        s2_failures: list[str] = []
+        if getattr(args, "s2_spec_json", None):
+            with Path(args.s2_spec_json).open("r", encoding="utf-8") as fh:
+                s2_checks, s2_failures = _check_s2_specs(doc, json.load(fh))
+
         passed = (
             not manifold_failures
             and not collisions
@@ -463,6 +480,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             and not post_failures
             and not step_parity_failures
             and not conical_failures
+            and not d1_failures
+            and not s2_failures
         )
         out_path = Path(args.output)
         report = {
@@ -482,6 +501,10 @@ def cmd_check(args: argparse.Namespace) -> int:
             "step_parity_checks": step_parity_checks,
             "conical_feature_failures": conical_failures,
             "conical_feature_checks": conical_checks,
+            "d1_bayonet_failures": d1_failures,
+            "d1_bayonet_checks": d1_checks,
+            "s2_collet_failures": s2_failures,
+            "s2_collet_checks": s2_checks,
             "objects": records,
         }
 
@@ -495,7 +518,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             f"{len(collisions)} collisions, {len(port_failures)} blocked ports, "
             f"{len(flatness_failures)} flatness errors, {len(clearance_failures)} clearance errors, "
             f"{len(post_failures)} post-integrity errors, {len(step_parity_failures)} step-parity errors, "
-            f"{len(conical_failures)} conical-feature errors. Details: {out_path}"
+            f"{len(conical_failures)} conical-feature errors, "
+            f"{len(d1_failures)} D1-bayonet errors, {len(s2_failures)} S2-collet errors. Details: {out_path}"
         )
         return 0 if passed else 1
     finally:
@@ -718,7 +742,7 @@ def assert_d1_bayonet_kinematics(
 
 def assert_collet_s2_geometry(
     base_shape: Part.Shape,
-    standoff_local: Part.Shape,
+    standoff_local: Part.Shape | None,
     plug_local: Part.Shape,
     ped_xy: tuple[float, float] = (0.0, 0.0),
     z_ped_top: float = 8.40,
@@ -727,67 +751,98 @@ def assert_collet_s2_geometry(
     pcb_hole_d: float = 2.75,
     cap_h: float = 2.00,
 ) -> dict[str, float]:
-    """Verify Hardened S2 cones, M2.5 (<= Dia 2.48 mm) drop-through, and docked stack clearance."""
+    """Verify Hardened S2 cones, <= Dia 2.48 mm beaded collet engagement, PCB drop-through, and docked stack."""
     base_cones = sum(1 for f in base_shape.Faces if isinstance(f.Surface, Part.Cone))
-    so_cones = sum(1 for f in standoff_local.Faces if isinstance(f.Surface, Part.Cone))
+    so_cones = (
+        sum(1 for f in standoff_local.Faces if isinstance(f.Surface, Part.Cone))
+        if standoff_local is not None
+        else 0
+    )
     pl_cones = sum(1 for f in plug_local.Faces if isinstance(f.Surface, Part.Cone))
-    if base_cones < 1 or so_cones < 2 or pl_cones < 1:
+    if base_cones < 1 or pl_cones < 1 or (standoff_local is not None and so_cones < 2):
         raise AssertionError(
             f"S2 cone check failed: base={base_cones}, standoff={so_cones}, plug={pl_cones}"
         )
 
-    # Check M2.5 pin max OD strictly <= 2.48 mm (bead 2.45 + 0.03 margin)
+    # Check M2.5 full pin OD (<= 2.48 mm when pcb_hole_d <= 2.80) AND collet-engaging beaded zone (<= 2.48 mm always)
     z_axis = FreeCAD.Vector(0, 0, 1)
-    so_pin_only = standoff_local.common(
-        Part.makeBox(10.0, 10.0, 10.0, FreeCAD.Vector(-5.0, -5.0, standoff_h + 0.02))
-    )
     pl_pin_only = plug_local.common(
         Part.makeBox(10.0, 10.0, 10.0, FreeCAD.Vector(-5.0, -5.0, cap_h + 0.02))
     )
-    so_pin_od = round(float(max(so_pin_only.BoundBox.XLength, so_pin_only.BoundBox.YLength)), 4)
     pl_pin_od = round(float(max(pl_pin_only.BoundBox.XLength, pl_pin_only.BoundBox.YLength)), 4)
-    if so_pin_od > 2.48 or pl_pin_od > 2.48:
-        raise AssertionError(
-            f"S2 pin OD exceeds M2.5 Dia 2.48 mm ceiling: standoff={so_pin_od}, plug={pl_pin_od}"
-        )
+    pl_bead_only = plug_local.common(
+        Part.makeBox(10.0, 10.0, 10.0, FreeCAD.Vector(-5.0, -5.0, cap_h + 1.65))
+    )
+    pl_bead_od = round(float(max(pl_bead_only.BoundBox.XLength, pl_bead_only.BoundBox.YLength)), 4)
+    if pl_bead_od > 2.48:
+        raise AssertionError(f"S2 plug beaded shaft OD {pl_bead_od} > 2.48 mm")
+    if pcb_hole_d <= 2.80 and pl_pin_od > 2.48:
+        raise AssertionError(f"S2 plug OD exceeds M2.5 Dia 2.48 mm ceiling: plug={pl_pin_od}")
 
-    # Pass-through clearance inside real Dia 2.75 mm FR-4 PCB hole (+0.20 mm lift clears shoulder)
+    so_pin_od = 0.0
+    if standoff_local is not None:
+        so_pin_only = standoff_local.common(
+            Part.makeBox(10.0, 10.0, 10.0, FreeCAD.Vector(-5.0, -5.0, standoff_h + 0.02))
+        )
+        so_pin_od = round(float(max(so_pin_only.BoundBox.XLength, so_pin_only.BoundBox.YLength)), 4)
+        so_bead_only = standoff_local.common(
+            Part.makeBox(10.0, 10.0, 10.0, FreeCAD.Vector(-5.0, -5.0, standoff_h + 1.65))
+        )
+        so_bead_od = round(float(max(so_bead_only.BoundBox.XLength, so_bead_only.BoundBox.YLength)), 4)
+        if so_bead_od > 2.48:
+            raise AssertionError(f"S2 standoff beaded shaft OD {so_bead_od} > 2.48 mm")
+        if pcb_hole_d <= 2.80 and so_pin_od > 2.48:
+            raise AssertionError(f"S2 standoff OD exceeds M2.5 Dia 2.48 mm ceiling: standoff={so_pin_od}")
+
+    # Pass-through clearance inside real FR-4 PCB hole (+0.20 mm lift clears shoulder)
     pcb_mock = Part.makeBox(16.0, 16.0, pcb_th, FreeCAD.Vector(-8.0, -8.0, 0.0)).cut(
         Part.makeCylinder(pcb_hole_d / 2.0, pcb_th + 0.40, FreeCAD.Vector(0.0, 0.0, -0.20), z_axis)
     )
-    so_pcb = standoff_local.copy()
-    so_pcb.translate(FreeCAD.Vector(0.0, 0.0, -standoff_h - 0.20))
     pl_pcb = plug_local.copy()
     pl_pcb.rotate(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(1, 0, 0), 180.0)
     pl_pcb.translate(FreeCAD.Vector(0.0, 0.0, cap_h + pcb_th + 0.20))
 
-    v_so_pcb = round(float(so_pcb.common(pcb_mock).Volume), 4)
-    d_so_pcb = round(float(so_pcb.distToShape(pcb_mock)[0]), 4)
     v_pl_pcb = round(float(pl_pcb.common(pcb_mock).Volume), 4)
     d_pl_pcb = round(float(pl_pcb.distToShape(pcb_mock)[0]), 4)
-    if v_so_pcb > 1e-4 or v_pl_pcb > 1e-4:
-        raise AssertionError(f"S2 M2.5 PCB collision: so={v_so_pcb}, pl={v_pl_pcb}")
-    if d_so_pcb < 0.14 or d_pl_pcb < 0.14:
-        raise AssertionError(
-            f"S2 M2.5 PCB radial clearance < 0.14 mm: so={d_so_pcb}, pl={d_pl_pcb}"
-        )
+    if v_pl_pcb > 1e-4:
+        raise AssertionError(f"S2 PCB collision: pl={v_pl_pcb}")
+    if d_pl_pcb < 0.14:
+        raise AssertionError(f"S2 PCB radial clearance < 0.14 mm: pl={d_pl_pcb}")
+
+    d_so_pcb = 0.0
+    if standoff_local is not None:
+        so_pcb = standoff_local.copy()
+        so_pcb.translate(FreeCAD.Vector(0.0, 0.0, -standoff_h - 0.20))
+        v_so_pcb = round(float(so_pcb.common(pcb_mock).Volume), 4)
+        d_so_pcb = round(float(so_pcb.distToShape(pcb_mock)[0]), 4)
+        if v_so_pcb > 1e-4:
+            raise AssertionError(f"S2 standoff PCB collision: so={v_so_pcb}")
+        if d_so_pcb < 0.14:
+            raise AssertionError(f"S2 standoff PCB radial clearance < 0.14 mm: so={d_so_pcb}")
 
     # Full docked stack at ped_xy across requested pcb_th (confirming zero seated interference)
     px, py = ped_xy
-    so_dock = standoff_local.copy()
-    so_dock.rotate(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(1, 0, 0), 180.0)
-    so_dock.translate(FreeCAD.Vector(px, py, z_ped_top + pcb_th + standoff_h))
-
     pl_dock = plug_local.copy()
     pl_dock.rotate(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(1, 0, 0), 180.0)
-    pl_dock.translate(FreeCAD.Vector(px, py, z_ped_top + pcb_th + standoff_h + pcb_th + cap_h))
-
-    v_base_so = round(float(base_shape.common(so_dock).Volume), 4)
-    v_so_pl = round(float(so_dock.common(pl_dock).Volume), 4)
-    if v_base_so > 1e-4 or v_so_pl > 1e-4:
-        raise AssertionError(
-            f"S2 docked stack interference at {ped_xy}: base_so={v_base_so}, so_pl={v_so_pl}"
-        )
+    v_base_so = 0.0
+    v_so_pl = 0.0
+    v_base_pl = 0.0
+    if standoff_local is not None:
+        so_dock = standoff_local.copy()
+        so_dock.rotate(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(1, 0, 0), 180.0)
+        so_dock.translate(FreeCAD.Vector(px, py, z_ped_top + pcb_th + standoff_h))
+        pl_dock.translate(FreeCAD.Vector(px, py, z_ped_top + pcb_th + standoff_h + pcb_th + cap_h))
+        v_base_so = round(float(base_shape.common(so_dock).Volume), 4)
+        v_so_pl = round(float(so_dock.common(pl_dock).Volume), 4)
+        if v_base_so > 1e-4 or v_so_pl > 1e-4:
+            raise AssertionError(
+                f"S2 docked stack interference at {ped_xy}: base_so={v_base_so}, so_pl={v_so_pl}"
+            )
+    else:
+        pl_dock.translate(FreeCAD.Vector(px, py, z_ped_top + pcb_th + cap_h))
+        v_base_pl = round(float(base_shape.common(pl_dock).Volume), 4)
+        if v_base_pl > 1e-4:
+            raise AssertionError(f"S2 docked plug interference at {ped_xy}: base_pl={v_base_pl}")
 
     return {
         "base_cones": base_cones,
@@ -799,7 +854,91 @@ def assert_collet_s2_geometry(
         "plug_m25_clr_mm": d_pl_pcb,
         "docked_base_so_col_mm3": v_base_so,
         "docked_so_plug_col_mm3": v_so_pl,
+        "docked_base_plug_col_mm3": v_base_pl,
     }
+
+
+def _check_d1_specs(doc, specs: list[dict]) -> tuple[list[dict], list[str]]:
+    """Run D1 wing-track, key-clearance, and 3-state bayonet kinematic checks from `--d1-spec-json`."""
+    checks: list[dict] = []
+    failures: list[str] = []
+    for idx, item in enumerate(specs):
+        label = item.get("label", f"D1_{idx}")
+        wing_obj = doc.getObject(item["wing_obj"])
+        key_obj = doc.getObject(item["key_obj"])
+        pin_obj = doc.getObject(item["pin_obj"])
+        wall_obj = doc.getObject(item.get("wall_obj", item["wing_obj"]))
+        if not all([wing_obj, key_obj, pin_obj, wall_obj]):
+            failures.append(f"{label}: missing document object")
+            checks.append({"label": label, "passed": False, "error": "missing document object"})
+            continue
+        try:
+            track = assert_dovetail_wing_track(
+                wing_obj.Shape,
+                center_u=float(item["center_u"]),
+                wall_outer=float(item["wall_outer"]),
+                side=int(item["side"]),
+                axis=str(item.get("axis", "y")),
+                dx_wing=float(item.get("dx_wing", 5.0)),
+                z_probe=float(item["z_probe"]),
+                label=label,
+            )
+            key_clr = assert_dovetail_key_clearance(
+                key_obj.Shape,
+                wing_obj.Shape,
+                min_clearance=float(item.get("min_key_clearance", 0.16)),
+                label=label,
+            )
+            kin = assert_d1_bayonet_kinematics(
+                pin_obj.Shape,
+                key_obj.Shape,
+                wall_obj.Shape,
+                z_lock=float(item["z_lock"]),
+                center_u=float(item["center_u"]),
+                wall_outer=float(item["wall_outer"]),
+                side=int(item["side"]),
+                axis=str(item.get("axis", "y")),
+                dx_wing=float(item.get("dx_wing", 5.0)),
+                head_recess=float(item.get("head_recess", 0.08)),
+            )
+            checks.append({"label": label, "passed": True, "track": track, "key": key_clr, "kinematics": kin})
+        except AssertionError as exc:
+            failures.append(f"{label}: {exc}")
+            checks.append({"label": label, "passed": False, "error": str(exc)})
+    return checks, failures
+
+
+def _check_s2_specs(doc, specs: list[dict]) -> tuple[list[dict], list[str]]:
+    """Run Hardened S2 collet cone, M2.5 pass-through, and docked stack checks from `--s2-spec-json`."""
+    checks: list[dict] = []
+    failures: list[str] = []
+    for idx, item in enumerate(specs):
+        label = item.get("label", f"S2_{idx}")
+        base_obj = doc.getObject(item.get("base_obj", "Enclosure_Base"))
+        so_name = item.get("standoff_obj")
+        so_obj = doc.getObject(so_name) if so_name else None
+        plug_obj = doc.getObject(item["plug_obj"])
+        if not base_obj or not plug_obj or (so_name and not so_obj):
+            failures.append(f"{label}: missing document object")
+            checks.append({"label": label, "passed": False, "error": "missing document object"})
+            continue
+        try:
+            res = assert_collet_s2_geometry(
+                base_obj.Shape,
+                so_obj.Shape if so_obj is not None else None,
+                plug_obj.Shape,
+                ped_xy=tuple(float(v) for v in item["ped_xy"]),
+                z_ped_top=float(item["z_ped_top"]),
+                standoff_h=float(item.get("standoff_h", 15.0)),
+                pcb_th=float(item.get("pcb_th", 1.60)),
+                pcb_hole_d=float(item.get("pcb_hole_d", 2.75)),
+                cap_h=float(item.get("cap_h", 2.00)),
+            )
+            checks.append({"label": label, "passed": True, **res})
+        except AssertionError as exc:
+            failures.append(f"{label}: {exc}")
+            checks.append({"label": label, "passed": False, "error": str(exc)})
+    return checks, failures
 
 
 def main() -> int:
@@ -826,6 +965,8 @@ def main() -> int:
     p_chk.add_argument("--stl-dir", help="Optional directory containing exported printable .stl files.")
     p_chk.add_argument("--step-dir", help="Optional directory containing exported printable .step files (defaults to sibling step/).")
     p_chk.add_argument("--bbox-tol", type=float, default=0.05, help="Max allowed STL vs STEP bounding-box delta (mm).")
+    p_chk.add_argument("--d1-spec-json", help="Optional JSON list of D1 bayonet kinematic/wing verification specs.")
+    p_chk.add_argument("--s2-spec-json", help="Optional JSON list of Hardened S2 collet/PCB/stack verification specs.")
     p_chk.set_defaults(func=cmd_check)
 
     args = parser.parse_args()

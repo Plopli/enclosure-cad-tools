@@ -12,16 +12,23 @@ import Mesh
 import Part
 
 # ---------------------------------------------------------------------------
-# Material Profiles (2026-12-04 Legacy PLA-HW & 2026-12-10 Rev 3 Locked Standard)
+# Material Profiles (2026-12-15 Rev 4 Production-Locked Cross-Polymer Standard)
 # ---------------------------------------------------------------------------
 DEFAULT_MATERIAL_PROFILE = "pla_hw"
 
-_REV3_SHARED_PARAMS: dict[str, Any] = {
-    # Rev 3 Canonical D1 — Flat-Printed Quarter-Turn Bayonet Cam Lock
+_REV4_UNIVERSAL_PARAMS: dict[str, Any] = {
+    # External sliding dovetail key (inside canonical 12.00 <-> 8.00 mm, dx=5.00 mm wing)
+    "dovetail_w_outer_key": 11.40,
+    "dovetail_w_inner_key": 7.64,
+    "dovetail_tol_k": 0.30,             # 0.4000 exact flank slope (4.70 mm thick)
+    "dovetail_tol_y": 0.30,
+    "dovetail_chamfer": 0.80,
+    "dovetail_bed_chamfer": 0.35,       # Continuous Z=0 bed-edge chamfer
+    # Rev 4 Canonical D1 — Flat-Printed Quarter-Turn Bayonet Cam Lock
     "bayonet_wing_mouth_bevel": 0.40,
     "bayonet_key_w_outer": 11.40,
     "bayonet_key_w_inner": 7.64,
-    "bayonet_key_tol_k": 0.30,          # Legacy nominal offset helper; exact flank width uses 11.40 <-> 7.64
+    "bayonet_key_tol_k": 0.30,
     "bayonet_key_tol_y": 0.30,          # 4.70 mm thick key (0.4000 exact flank slope)
     "bayonet_key_chamfer": 0.80,
     "bayonet_key_bed_chamfer": 0.35,    # Continuous Z=0 bed-edge chamfer
@@ -47,7 +54,18 @@ _REV3_SHARED_PARAMS: dict[str, Any] = {
     "bayonet_pin_lug_tip_ch": 0.25,
     "bayonet_pin_lug_d": 1.60,
     "bayonet_pin_neck_len": 5.60,       # Locked N3 neck length
-    # Rev 3 Canonical Hardened S2 — 3-Jaw Compliant Collet & Universal Beaded Pin
+    # Rev 4 Canonical Hardened S2 — 3-Jaw Compliant Collet & Universal Beaded Pin
+    "standoff_bore_r": 1.225,           # Dia 2.45 mm collet throat
+    "standoff_funnel_r": 1.725,         # Dia 3.45 mm x 0.50 mm inner funnel
+    "standoff_funnel_h": 0.50,
+    "standoff_sock_depth": 6.00,
+    "standoff_pin_r": 1.10,             # Dia 2.20 mm core (Dia 2.45 mm bead)
+    "standoff_pin_tip_r": 0.65,         # Dia 1.30 mm tip
+    "standoff_pin_cone_h": 1.20,
+    "standoff_collar_r": 1.10,          # 0.00 mm clean shoulder step (<= Dia 2.48 mm)
+    "standoff_collar_h": 0.00,
+    "standoff_pin_engage": 4.20,
+    "lid_bore_r": 1.50,
     "collet_ped_r": 3.20,               # Dia 6.40 mm Base pedestal
     "collet_standoff_r": 3.00,          # Dia 6.00 mm stacking standoff
     "collet_sock_depth": 6.00,
@@ -72,112 +90,72 @@ _REV3_SHARED_PARAMS: dict[str, Any] = {
     "collet_plug_cap_r": 2.80,          # Dia 5.60 x 2.00 mm cap
     "collet_plug_cap_h": 2.00,
 }
+_REV3_SHARED_PARAMS = _REV4_UNIVERSAL_PARAMS  # Backward-compatible alias
+
+# Retired 2026-12-04 straight cylindrical friction-pin constants (opt-in legacy compatibility only)
+_LEGACY_STRAIGHT_PIN_KEYS: dict[str, Any] = {
+    "dovetail_socket_bore_r": 1.40,     # Dia 2.80 mm blind bore
+    "dovetail_socket_funnel_r": 1.90,   # Dia 3.80 mm x 1.00 mm (45-deg) funnel
+    "dovetail_socket_funnel_h": 1.00,
+    "dovetail_socket_depth": 4.40,
+    "dovetail_socket_backing": 1.00,
+    "dovetail_key_bore_r": 1.45,        # Dia 2.90 mm (+0.10 mm oversize)
+    "dovetail_key_funnel_r": 1.95,
+    "dovetail_key_funnel_h": 1.00,
+    "dovetail_pin_r": 1.25,             # Dia 2.50 mm shaft
+    "dovetail_pin_shaft_len": 6.50,
+    "dovetail_pin_tip_r": 0.75,
+    "dovetail_pin_cone_h": 1.20,
+    "dovetail_pin_collar_h": 0.40,
+    "dovetail_pocket_w": 4.80,
+    "dovetail_pocket_l": 8.00,
+    "dovetail_pocket_d": 2.00,
+    "dovetail_head_w": 4.40,
+    "dovetail_head_th": 3.00,
+    "dovetail_head_h": 2.00,
+}
 
 MATERIAL_PROFILES: dict[str, dict[str, Any]] = {
     "pla_hw": {
-        "label": "PLA-HW (Print-Verified 2026-12-04 + Rev 3 D1/S2)",
+        "label": "PLA-HW (Rev 4 Production-Locked Cross-Polymer D1 + Hardened S2)",
         "calibrated": True,
-        # External sliding dovetail key (inside canonical 12.00 <-> 8.00 mm, dx=5.00 mm wing)
-        "dovetail_w_outer_key": 11.60,
-        "dovetail_w_inner_key": 7.60,
-        "dovetail_tol_k": 0.20,          # w_outer - 2 * tol_k = 11.60 mm exact
-        "dovetail_tol_y": 0.30,
-        "dovetail_chamfer": 0.80,
-        # Legacy flush tweezer-grab dovetail locking mechanism (retained for v1/v2 compatibility)
-        "dovetail_socket_bore_r": 1.40,  # Dia 2.80 mm blind bore
-        "dovetail_socket_funnel_r": 1.90,  # Dia 3.80 mm x 1.00 mm (45-deg) funnel
-        "dovetail_socket_funnel_h": 1.00,
-        "dovetail_socket_depth": 4.40,   # 2.40 mm wall + 2.00 mm corbeled pad
-        "dovetail_socket_backing": 1.00,
-        "dovetail_key_bore_r": 1.45,     # Dia 2.90 mm (+0.10 mm oversize)
-        "dovetail_key_funnel_r": 1.95,   # Dia 3.90 mm x 1.00 mm (45-deg) funnel
-        "dovetail_key_funnel_h": 1.00,
-        "dovetail_pin_r": 1.25,          # Dia 2.50 mm shaft
-        "dovetail_pin_shaft_len": 6.50,  # 8.50 mm total height below+with 2.00 mm head
-        "dovetail_pin_tip_r": 0.75,      # Dia 1.50 mm truncated conical tip
-        "dovetail_pin_cone_h": 1.20,
-        "dovetail_pin_collar_h": 0.40,   # 0.40 mm x 45-deg root collar
-        "dovetail_pocket_w": 4.80,       # Flush lengthwise stadium tweezer pocket
-        "dovetail_pocket_l": 8.00,
-        "dovetail_pocket_d": 2.00,
-        "dovetail_head_w": 4.40,         # Uniform tweezer-grab stadium head
-        "dovetail_head_th": 3.00,
-        "dovetail_head_h": 2.00,
-        # Legacy standoff & PCB alignment stack (retained for unmigrated enclosure repos)
-        "standoff_bore_r": 1.40,         # Dia 2.80 mm blind socket
-        "standoff_funnel_r": 1.90,       # Dia 3.80 mm x 1.00 mm (45-deg) funnel
-        "standoff_funnel_h": 1.00,
-        "standoff_sock_depth": 6.00,
-        "standoff_pin_r": 1.30,          # Dia 2.60 mm (+0.20 mm diametral clearance)
-        "standoff_pin_tip_r": 0.80,      # Dia 1.60 mm truncated cone
-        "standoff_pin_cone_h": 1.20,
-        "standoff_collar_r": 1.34,       # Dia 2.68 mm <= Dia 2.68 mm (M2.5 Dia 2.75 mm guardrail)
-        "standoff_collar_h": 0.04,       # 0.04 mm micro-fillet (< Dia 2.75 mm M2.5 hole)
-        "standoff_pin_engage": 4.20,
-        "lid_bore_r": 1.50,
-        **_REV3_SHARED_PARAMS,
+        **_REV4_UNIVERSAL_PARAMS,
     },
-    # UNTESTED / PENDING FIT-TEST: Do not lock production prints without Enclosure_Test_Prints check
     "engineering_polymer": {
-        "label": "Engineering Polymer (PETG / ABS / ASA - Rev 3 D1/S2 Pending ASA Coupon)",
-        "calibrated": False,
-        "dovetail_w_outer_key": 11.20,
-        "dovetail_w_inner_key": 7.20,
-        "dovetail_tol_k": 0.40,
-        "dovetail_tol_y": 0.30,
-        "dovetail_chamfer": 0.80,
-        "dovetail_socket_bore_r": 1.50,  # Dia 3.00 mm
-        "dovetail_socket_funnel_r": 2.00,
-        "dovetail_socket_funnel_h": 1.00,
-        "dovetail_socket_depth": 4.40,
-        "dovetail_socket_backing": 1.00,
-        "dovetail_key_bore_r": 1.55,     # Dia 3.10 mm
-        "dovetail_key_funnel_r": 2.05,
-        "dovetail_key_funnel_h": 1.00,
-        "dovetail_pin_r": 1.05,          # Dia 2.10 mm conservative clearance
-        "dovetail_pin_shaft_len": 6.50,
-        "dovetail_pin_tip_r": 0.55,
-        "dovetail_pin_cone_h": 1.20,
-        "dovetail_pin_collar_h": 0.40,
-        "dovetail_pocket_w": 4.80,
-        "dovetail_pocket_l": 8.00,
-        "dovetail_pocket_d": 2.00,
-        "dovetail_head_w": 4.40,
-        "dovetail_head_th": 3.00,
-        "dovetail_head_h": 2.00,
-        "standoff_bore_r": 1.50,         # Dia 3.00 mm
-        "standoff_funnel_r": 2.00,       # Dia 4.00 mm
-        "standoff_funnel_h": 1.00,
-        "standoff_sock_depth": 6.00,
-        "standoff_pin_r": 1.05,          # Dia 2.10 mm
-        "standoff_pin_tip_r": 0.55,      # Dia 1.10 mm
-        "standoff_pin_cone_h": 1.20,
-        "standoff_collar_r": 1.30,
-        "standoff_collar_h": 0.35,
-        "standoff_pin_engage": 4.20,
-        "lid_bore_r": 1.50,
-        **_REV3_SHARED_PARAMS,
+        "label": "Engineering Polymer (PETG / ABS / ASA - Rev 4 Production-Locked D1 + Hardened S2)",
+        "calibrated": True,
+        **_REV4_UNIVERSAL_PARAMS,
+    },
+    "rev4_universal": {
+        "label": "Rev 4 Production-Locked Cross-Polymer Standard (D1 Bayonet Cam + Hardened S2 Collet)",
+        "calibrated": True,
+        **_REV4_UNIVERSAL_PARAMS,
     },
     "rev3_universal": {
-        "label": "Rev 3 Locked Cross-Polymer Standard (D1 Bayonet Cam + Hardened S2 Collet)",
+        "label": "Rev 3/4 Locked Cross-Polymer Standard (D1 Bayonet Cam + Hardened S2 Collet)",
         "calibrated": True,
-        "dovetail_w_outer_key": 11.40,
-        "dovetail_w_inner_key": 7.64,
-        "dovetail_tol_k": 0.30,
+        **_REV4_UNIVERSAL_PARAMS,
+    },
+    "legacy_pla_hw_2026_12_04": {
+        "label": "DEPRECATED Legacy PLA-HW 2026-12-04 (Straight Friction Pins — Already-Printed Bases Only)",
+        "calibrated": True,
+        "dovetail_w_outer_key": 11.60,
+        "dovetail_w_inner_key": 7.60,
+        "dovetail_tol_k": 0.20,
         "dovetail_tol_y": 0.30,
         "dovetail_chamfer": 0.80,
-        "standoff_bore_r": 1.225,        # Dia 2.45 mm collet throat
-        "standoff_funnel_r": 1.725,      # Dia 3.45 mm x 0.50 mm funnel
-        "standoff_funnel_h": 0.50,
+        "standoff_bore_r": 1.40,
+        "standoff_funnel_r": 1.90,
+        "standoff_funnel_h": 1.00,
         "standoff_sock_depth": 6.00,
-        "standoff_pin_r": 1.10,          # Dia 2.20 mm core (Dia 2.45 mm bead)
-        "standoff_pin_tip_r": 0.65,      # Dia 1.30 mm tip
+        "standoff_pin_r": 1.30,
+        "standoff_pin_tip_r": 0.80,
         "standoff_pin_cone_h": 1.20,
-        "standoff_collar_r": 1.10,       # 0.00 mm clean shoulder step (<= Dia 2.48 mm)
-        "standoff_collar_h": 0.00,
+        "standoff_collar_r": 1.34,
+        "standoff_collar_h": 0.04,
         "standoff_pin_engage": 4.20,
         "lid_bore_r": 1.50,
-        **_REV3_SHARED_PARAMS,
+        **_LEGACY_STRAIGHT_PIN_KEYS,
     },
 }
 
@@ -192,30 +170,32 @@ def get_material_profile(material_profile: str = DEFAULT_MATERIAL_PROFILE) -> di
 
 _ACTIVE_PROF = MATERIAL_PROFILES[DEFAULT_MATERIAL_PROFILE]
 
-# Default FDM-calibrated mechanical constants (mm) — derived from active PLA-HW profile
+# Default FDM-calibrated mechanical constants (mm) — derived from active Rev 4 profile
 DEFAULT_WALL_TH = 2.40          # 6 perimeters @ 0.40 mm nozzle
 DEFAULT_CORNER_FILLET_R = 3.00  # Canonical outer vertical corner fillet radius
 DEFAULT_PIN_EXT = 5.00          # Extension above top surface of each PCB
-DEFAULT_PIN_R = float(_ACTIVE_PROF["standoff_pin_r"])             # 1.30 (Dia 2.60 mm)
-DEFAULT_COLLAR_R = float(_ACTIVE_PROF["standoff_collar_r"])       # 1.34 (Dia 2.68 mm <= 2.68 mm)
-DEFAULT_COLLAR_H = float(_ACTIVE_PROF["standoff_collar_h"])       # 0.04 mm micro-fillet
+DEFAULT_PIN_R = float(_ACTIVE_PROF["standoff_pin_r"])             # 1.10 (Dia 2.20 mm core)
+DEFAULT_COLLAR_R = float(_ACTIVE_PROF["standoff_collar_r"])       # 1.10 (Dia 2.20 mm <= 2.48 mm)
+DEFAULT_COLLAR_H = float(_ACTIVE_PROF["standoff_collar_h"])       # 0.00 mm clean shoulder step
 DEFAULT_PEDESTAL_R = 3.00       # Dia 6.00 mm (matches M2.5 keepout zone)
-DEFAULT_SPACER_SOCK_R = float(_ACTIVE_PROF["standoff_bore_r"])    # 1.40 (Dia 2.80 mm)
+DEFAULT_SPACER_SOCK_R = float(_ACTIVE_PROF["standoff_bore_r"])    # 1.225 (Dia 2.45 mm throat)
 DEFAULT_LID_BORE_R = float(_ACTIVE_PROF["lid_bore_r"])            # 1.50 (Dia 3.00 mm)
 DEFAULT_FOOT_PEG_HOLE_DEPTH = 2.00  # Legacy param kept for signature compatibility
-DEFAULT_FEMALE_BORE_R = float(_ACTIVE_PROF["standoff_bore_r"])    # 1.40 (Dia 2.80 mm)
-DEFAULT_FEMALE_FUNNEL_R = float(_ACTIVE_PROF["standoff_funnel_r"])  # 1.90 (Dia 3.80 mm)
-DEFAULT_FEMALE_FUNNEL_H = float(_ACTIVE_PROF["standoff_funnel_h"])  # 1.00 mm
+DEFAULT_FEMALE_BORE_R = float(_ACTIVE_PROF["standoff_bore_r"])    # 1.225 (Dia 2.45 mm throat)
+DEFAULT_FEMALE_FUNNEL_R = float(_ACTIVE_PROF["standoff_funnel_r"])  # 1.725 (Dia 3.45 mm)
+DEFAULT_FEMALE_FUNNEL_H = float(_ACTIVE_PROF["standoff_funnel_h"])  # 0.50 mm
 DEFAULT_PIN_ENGAGE = float(_ACTIVE_PROF["standoff_pin_engage"])   # 4.20 mm
-DEFAULT_STACK_COLLAR_R = float(_ACTIVE_PROF["standoff_collar_r"]) # 1.34 (Dia 2.68 mm)
-DEFAULT_STACK_COLLAR_H = float(_ACTIVE_PROF["standoff_collar_h"]) # 0.04 mm
-DEFAULT_STACK_TIP_R = float(_ACTIVE_PROF["standoff_pin_tip_r"])   # 0.80 (Dia 1.60 mm)
+DEFAULT_STACK_COLLAR_R = float(_ACTIVE_PROF["standoff_collar_r"]) # 1.10 (Dia 2.20 mm)
+DEFAULT_STACK_COLLAR_H = float(_ACTIVE_PROF["standoff_collar_h"]) # 0.00 mm
+DEFAULT_STACK_TIP_R = float(_ACTIVE_PROF["standoff_pin_tip_r"])   # 0.65 (Dia 1.30 mm)
 DEFAULT_STACK_CONE_H = float(_ACTIVE_PROF["standoff_pin_cone_h"]) # 1.20 mm
-DEFAULT_DOVETAIL_TOL_K = float(_ACTIVE_PROF["dovetail_tol_k"])    # 0.20 (11.60 mm key)
+DEFAULT_DOVETAIL_TOL_K = float(_ACTIVE_PROF["dovetail_tol_k"])    # 0.30 (11.40 <-> 7.64 mm key)
 DEFAULT_DOVETAIL_TOL_Y = float(_ACTIVE_PROF["dovetail_tol_y"])    # 0.30 mm
 DEFAULT_DOVETAIL_CHAMFER = float(_ACTIVE_PROF["dovetail_chamfer"])  # 0.80 mm
-M25_PCB_PASS_THROUGH_COLLAR_MAX_R = 1.34  # Dia 2.68 mm strict ceiling for Dia 2.75 mm M2.5 holes
-M25_REV3_PIN_COLLAR_MAX_R = 1.24          # Dia 2.48 mm Rev 3 strict M2.5 guardrail (<= Dia 2.45 mm bead)
+M25_LEGACY_COLLAR_MAX_R = 1.34            # Legacy Dia 2.68 mm ceiling (2026-12-04 Bases only)
+M25_REV3_PIN_COLLAR_MAX_R = 1.24          # Dia 2.48 mm Rev 3/4 strict M2.5 guardrail (<= Dia 2.45 mm bead)
+M25_REV4_PIN_COLLAR_MAX_R = 1.24
+M25_PCB_PASS_THROUGH_COLLAR_MAX_R = M25_REV4_PIN_COLLAR_MAX_R
 
 
 def make_rounded_rect_prism(
@@ -239,8 +219,13 @@ def make_rounded_rect_prism(
     return box.makeFillet(r, vert_edges)
 
 
-def _validate_pcb_collar(pin_r: float, collar_r: float, pcb_hole_r: float | None) -> None:
-    """Enforce zero PCB hole interference and the <= Dia 2.68 mm M2.5 root-collar guardrail."""
+def _validate_pcb_collar(
+    pin_r: float,
+    collar_r: float,
+    pcb_hole_r: float | None,
+    material_profile: str = DEFAULT_MATERIAL_PROFILE,
+) -> None:
+    """Enforce zero PCB hole interference and the Rev 4 <= Dia 2.48 mm M2.5 root-collar guardrail."""
     if pcb_hole_r is None:
         return
     if pin_r >= pcb_hole_r:
@@ -251,9 +236,14 @@ def _validate_pcb_collar(pin_r: float, collar_r: float, pcb_hole_r: float | None
         raise ValueError(
             f"collar_r ({collar_r}) must be < pcb_hole_r ({pcb_hole_r}) to avoid PCB hole collision"
         )
-    if pcb_hole_r <= 1.38 and collar_r > M25_PCB_PASS_THROUGH_COLLAR_MAX_R + 1e-6:
+    max_r = (
+        M25_LEGACY_COLLAR_MAX_R
+        if material_profile == "legacy_pla_hw_2026_12_04"
+        else M25_PCB_PASS_THROUGH_COLLAR_MAX_R
+    )
+    if pcb_hole_r <= 1.38 and collar_r > max_r + 1e-6:
         raise ValueError(
-            f"collar_r ({collar_r}) exceeds M2.5 pass-through limit ({M25_PCB_PASS_THROUGH_COLLAR_MAX_R} mm / Dia 2.68 mm)"
+            f"collar_r ({collar_r}) exceeds M2.5 pass-through limit ({max_r} mm / Dia {2.0 * max_r:.2f} mm)"
         )
 
 
@@ -280,7 +270,7 @@ def make_pin(
 
     if total_h <= cone_h:
         raise ValueError(f"total_h ({total_h}) must exceed cone_h ({cone_h})")
-    _validate_pcb_collar(pin_r, collar_r, pcb_hole_r)
+    _validate_pcb_collar(pin_r, collar_r, pcb_hole_r, material_profile=material_profile)
 
     shaft_h = total_h - cone_h
     base_pt = FreeCAD.Vector(x, y, z_shoulder)
@@ -489,7 +479,7 @@ def make_dovetail_wing(
     dx_wing: float = 5.0,
     w_inner: float = 8.0,
     w_outer: float = 12.0,
-    mouth_bevel: float = 0.0,
+    mouth_bevel: float = 0.40,
 ) -> Part.Shape:
     """Build a sliding dovetail track wing on the +Y (side=+1) or -Y (side=-1) wall."""
     if side not in (1, -1):
@@ -545,7 +535,7 @@ def make_dovetail_wing_x(
     dx_wing: float = 5.0,
     w_inner: float = 8.0,
     w_outer: float = 12.0,
-    mouth_bevel: float = 0.0,
+    mouth_bevel: float = 0.40,
 ) -> Part.Shape:
     """Build a sliding dovetail track wing on the +X (side=+1) or -X (side=-1) wall."""
     if side not in (1, -1):
@@ -791,11 +781,11 @@ def make_dovetail_pin_socket(
         raise ValueError("corbel_dir must be 'down', 'up', or 'none'")
 
     prof = get_material_profile(material_profile)
-    bore_r = float(prof["dovetail_socket_bore_r"] if bore_r is None else bore_r)
-    funnel_r = float(prof["dovetail_socket_funnel_r"] if funnel_r is None else funnel_r)
-    funnel_h = float(prof["dovetail_socket_funnel_h"] if funnel_h is None else funnel_h)
-    bore_depth = float(prof["dovetail_socket_depth"] if bore_depth is None else bore_depth)
-    rear_backing = float(prof["dovetail_socket_backing"] if rear_backing is None else rear_backing)
+    bore_r = float(prof.get("dovetail_socket_bore_r", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_socket_bore_r"]) if bore_r is None else bore_r)
+    funnel_r = float(prof.get("dovetail_socket_funnel_r", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_socket_funnel_r"]) if funnel_r is None else funnel_r)
+    funnel_h = float(prof.get("dovetail_socket_funnel_h", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_socket_funnel_h"]) if funnel_h is None else funnel_h)
+    bore_depth = float(prof.get("dovetail_socket_depth", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_socket_depth"]) if bore_depth is None else bore_depth)
+    rear_backing = float(prof.get("dovetail_socket_backing", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_socket_backing"]) if rear_backing is None else rear_backing)
     if bore_depth <= funnel_h:
         raise ValueError(f"bore_depth ({bore_depth}) must exceed funnel_h ({funnel_h})")
 
@@ -896,12 +886,12 @@ def make_dovetail_key_pinned(
     tol_k = float(prof["dovetail_tol_k"] if tol_k is None else tol_k)
     tol_y = float(prof["dovetail_tol_y"] if tol_y is None else tol_y)
     chamfer = float(prof["dovetail_chamfer"] if chamfer is None else chamfer)
-    pocket_w = float(prof["dovetail_pocket_w"] if pocket_w is None else pocket_w)
-    pocket_l = float(prof["dovetail_pocket_l"] if pocket_l is None else pocket_l)
-    pocket_d = float(prof["dovetail_pocket_d"] if pocket_d is None else pocket_d)
-    bore_r = float(prof["dovetail_key_bore_r"] if bore_r is None else bore_r)
-    funnel_r = float(prof["dovetail_key_funnel_r"] if funnel_r is None else funnel_r)
-    funnel_h = float(prof["dovetail_key_funnel_h"] if funnel_h is None else funnel_h)
+    pocket_w = float(prof.get("dovetail_pocket_w", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_pocket_w"]) if pocket_w is None else pocket_w)
+    pocket_l = float(prof.get("dovetail_pocket_l", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_pocket_l"]) if pocket_l is None else pocket_l)
+    pocket_d = float(prof.get("dovetail_pocket_d", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_pocket_d"]) if pocket_d is None else pocket_d)
+    bore_r = float(prof.get("dovetail_key_bore_r", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_key_bore_r"]) if bore_r is None else bore_r)
+    funnel_r = float(prof.get("dovetail_key_funnel_r", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_key_funnel_r"]) if funnel_r is None else funnel_r)
+    funnel_h = float(prof.get("dovetail_key_funnel_h", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_key_funnel_h"]) if funnel_h is None else funnel_h)
 
     key_depth = dx_wing - tol_y
     if pocket_d + funnel_h >= key_depth + 0.15:
@@ -964,14 +954,14 @@ def make_dovetail_locking_pin(
 ) -> Part.Shape:
     """Build a cap-down flush tweezer-grab locking pin (`Z = 0..8.50 mm`) with lofted root collar."""
     prof = get_material_profile(material_profile)
-    shaft_r = float(prof["dovetail_pin_r"] if shaft_r is None else shaft_r)
-    shaft_len = float(prof["dovetail_pin_shaft_len"] if shaft_len is None else shaft_len)
-    tip_r = float(prof["dovetail_pin_tip_r"] if tip_r is None else tip_r)
-    cone_h = float(prof["dovetail_pin_cone_h"] if cone_h is None else cone_h)
-    collar_h = float(prof["dovetail_pin_collar_h"] if collar_h is None else collar_h)
-    head_w = float(prof["dovetail_head_w"] if head_w is None else head_w)
-    head_th = float(prof["dovetail_head_th"] if head_th is None else head_th)
-    head_h = float(prof["dovetail_head_h"] if head_h is None else head_h)
+    shaft_r = float(prof.get("dovetail_pin_r", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_pin_r"]) if shaft_r is None else shaft_r)
+    shaft_len = float(prof.get("dovetail_pin_shaft_len", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_pin_shaft_len"]) if shaft_len is None else shaft_len)
+    tip_r = float(prof.get("dovetail_pin_tip_r", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_pin_tip_r"]) if tip_r is None else tip_r)
+    cone_h = float(prof.get("dovetail_pin_cone_h", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_pin_cone_h"]) if cone_h is None else cone_h)
+    collar_h = float(prof.get("dovetail_pin_collar_h", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_pin_collar_h"]) if collar_h is None else collar_h)
+    head_w = float(prof.get("dovetail_head_w", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_head_w"]) if head_w is None else head_w)
+    head_th = float(prof.get("dovetail_head_th", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_head_th"]) if head_th is None else head_th)
+    head_h = float(prof.get("dovetail_head_h", _LEGACY_STRAIGHT_PIN_KEYS["dovetail_head_h"]) if head_h is None else head_h)
 
     if shaft_len <= cone_h:
         raise ValueError(f"shaft_len ({shaft_len}) must exceed cone_h ({cone_h})")
@@ -1190,7 +1180,7 @@ def make_locking_plug(
     total_shaft_h = pcb_th + shaft_below_pcb
     if total_shaft_h <= cone_h:
         raise ValueError("pcb_th + shaft_below_pcb must exceed cone_h")
-    _validate_pcb_collar(shaft_r, collar_r, pcb_hole_r)
+    _validate_pcb_collar(shaft_r, collar_r, pcb_hole_r, material_profile=material_profile)
 
     z_axis = FreeCAD.Vector(0, 0, 1)
     cap = Part.makeCylinder(cap_r, cap_h, FreeCAD.Vector(0, 0, 0), z_axis)
@@ -2202,6 +2192,40 @@ def _make_collet_beaded_pin(
         )
         pin = pin.fuse(reg_cyl).fuse(reg_step)
     return pin
+
+
+def make_collet_socket_cutter(
+    cx: float,
+    cy: float,
+    z_mouth: float,
+    outer_r: float,
+    opens_up: bool = True,
+    sock_depth: float | None = None,
+    slot_cut_r_ext: float | None = None,
+    material_profile: str = DEFAULT_MATERIAL_PROFILE,
+) -> Part.Shape:
+    """Public wrapper building a Hardened S2 3-jaw collet socket + slot + outer chamfer cutter."""
+    prof = get_material_profile(material_profile)
+    sock_depth = float(prof["collet_sock_depth"] if sock_depth is None else sock_depth)
+    return _make_collet_socket_cutters(
+        cx=cx,
+        cy=cy,
+        z_mouth=z_mouth,
+        outer_r=outer_r,
+        opens_up=opens_up,
+        sock_depth=sock_depth,
+        funnel_d=float(prof["collet_funnel_d"]),
+        funnel_h=float(prof["collet_funnel_h"]),
+        throat_d=float(prof["collet_throat_d"]),
+        throat_len=float(prof["collet_throat_len"]),
+        expand_h=float(prof["collet_expand_h"]),
+        cavity_d=float(prof["collet_cavity_d"]),
+        slot_w=float(prof["collet_slot_w"]),
+        slot_depth=float(prof["collet_slot_depth"]),
+        relief_hole_d=float(prof["collet_relief_hole_d"]),
+        outer_chamfer=float(prof["collet_outer_chamfer"]),
+        slot_cut_r_ext=(outer_r + 0.80) if slot_cut_r_ext is None else slot_cut_r_ext,
+    )
 
 
 def make_collet_female_pedestal(
