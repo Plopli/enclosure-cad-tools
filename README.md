@@ -7,9 +7,13 @@ Shared FreeCAD 1.0+ parametric primitives, headless script runner, geometry/coll
 | Script | Purpose |
 | :--- | :--- |
 | `freecad_runner.py` | Cross-platform headless FreeCAD Python locator (`Windows` / `macOS` / `Linux`, `FREECAD_PYTHON` override) and script dispatcher |
-| `enclosure_primitives.py` | Parametric FreeCAD `Part` builders (rounded shells, unified Rev 4 **D1** Bayonet Cam lock helpers `make_dovetail_bayonet_socket`/`apply_dovetail_bayonet_socket`/`make_dovetail_key_bayonet`/`make_dovetail_bayonet_pin`/`dock_dovetail_bayonet_pin`, **Hardened S2** 3-jaw collet helpers `make_collet_female_pedestal`/`make_collet_socket_cutter`/`make_collet_stacking_standoff`/`make_collet_locking_plug`/`dock_collet_locking_plug`, unified `pla_hw`/`engineering_polymer`/`rev4_universal` profiles, legacy opt-in compatibility helpers, SMA D-holes, button plungers, TPU/rigid feet) and paired `export_printable_part` / `export_step` / `export_assembly_step` exporters |
-| `export_bambu_3mf.py` | Rev 4 Production-Locked Bambu Studio X1C `.3mf` slicer profile (`262 °C` ASA / `250 °C` ABS, `100 °C` bed, `0%` Aux, `10%` part fan, `14 mm³/s`, `0.94–0.95` flow ratio) and per-part brim rules (`no_brim` on flat D1 keys/cam pins, `8 mm` outer brim @ `0.10 mm` gap on vertical S2 standoffs/plugs) |
-| `verify_enclosure.py` | Automated manifold, boolean collision (`0.000 mm³`), port/vent corridor penetration, bed-adhesion flatness, minimum clearance, floor/post integrity, `--d1-spec-json`, `--s2-spec-json`, and `--stl-dir` / `--step-dir` parity checker, plus importable B-Rep assertion helpers (`assert_dovetail_wing_track`, `assert_dovetail_key_clearance`, `assert_d1_bayonet_kinematics`, `assert_collet_s2_geometry`) |
+| `enclosure_primitives.py` | Parametric FreeCAD `Part` builders (rounded shells, unified Rev 4 **D1** Bayonet Cam lock helpers `make_dovetail_bayonet_socket`/`apply_dovetail_bayonet_socket`/`make_dovetail_key_bayonet`/`make_dovetail_bayonet_pin`/`dock_dovetail_bayonet_pin`, **Modular Split Coupler & Vertical Stacking** builders `cluster_pitch_split`/`make_coupler_key_male`/`make_coupler_key_female`/`orient_coupler_key_female_print`/`make_vertical_spine_rail`/`orient_vertical_spine_rail_flat`/`make_spine_inter_tier_spacer`/`make_tower_key`/`make_inter_tier_corner_riser`, **Hardened S2** 3-jaw collet helpers `make_collet_female_pedestal`/`make_collet_socket_cutter`/`make_collet_stacking_standoff`/`make_collet_locking_plug`/`dock_collet_locking_plug`, unified `pla_hw`/`engineering_polymer`/`rev4_universal` profiles, legacy opt-in compatibility helpers, SMA D-holes, button plungers, TPU/rigid feet) and paired `export_printable_part` / `export_step` / `export_assembly_step` exporters |
+| `export_bambu_3mf.py` | Rev 4 Production-Locked Bambu Studio X1C `.3mf` slicer profile (`262 °C` ASA / `250 °C` ABS, `100 °C` bed, `0%` Aux, `10%` part fan, `14 mm³/s`, `0.94–0.95` flow ratio) and per-part brim rules (`no_brim` on flat D1 keys/cam pins/male couplers/spine rails/tower keys, `5 mm` outer brim @ `0.10 mm` gap on upright/top-down female couplers & shells, `8 mm` outer brim @ `0.10 mm` gap on vertical S2 standoffs/plugs) + `enforce_solid_walls_project_settings`, `patch_disable_prime_tower`, `plate_world_origin` (5-col `307.2 mm` grid), and `validate_bambu_name` |
+| `verify_enclosure.py` | Automated manifold, boolean collision (`0.000 mm³`), port/vent corridor penetration, bed-adhesion flatness, minimum clearance, floor/post integrity, `--d1-spec-json`, `--s2-spec-json`, `--split-coupler-spec-json`, `--stl-dir` / `--step-dir` parity checker, **Gate 2** ray-cast / swept-corridor accessibility & blind-pocket checker (`--accessibility-spec`, `--auto-accessibility`), plus unified CLI hooks for **Gates 1, 3, 4, and 5** (`--slice-3mf`, `--slice-visual-dir`, `--fem-spec`, `--motion-spec`) |
+| `slice_verify.py` | **Gate 1:** Headless Bambu Studio CLI slicer verifier (`BAMBU_STUDIO_CLI` or standard install path discovery); asserts exit code `0`, zero floating/empty/out-of-bounds/collision errors, zero support extrusions (unless `--allow-supports`), and override survival (`wall_loops`, `filament_flow_ratio`, per-object `brim_type`/`no_brim`) |
+| `slice_visual_inspect.py` | **Gate 3:** Parses sliced `.gcode.3mf` layers (`G0`/`G1` + `G2`/`G3` arcs), renders color-coded inspection PNGs into `renders/slices/` (Layer 1 bed/brims, auto-selected critical Z layers, mid-height perimeter & vertical X-Z audit strip), and runs automated floating-island, overhang-chain, wall-loop, and brim-touch heuristics |
+| `fem_verify.py` | **Gate 4:** Reusable headless FreeCAD 1.1 FEM runner (`Gmsh` 2nd-order `C3D10` tets + `C3D4` fallback + `CalculiX`) driven by `verify_fem.json`; enforces `>= 2×` load factor with built-in FDM anisotropy library (`PLA`, `PETG`, `ABS`, `ASA`), checking von Mises, directional **print-Z inter-layer tensile stress**, max shear, and elastic deflection; writes `results/fem_summary.md` and `renders/fem/*.png` |
+| `motion_verify.py` | **Gate 5:** Full-cycle coupled kinematic B-Rep interference verifier driven by `verify_motion.json`; steps rotating/translating DOFs through full cycles asserting `0.0000 mm³` collision, logs minimum dynamic clearances and worst-case steps, and renders `renders/motion/*_keyframes.png` + `*_clearance_plot.png` |
 | `render_views.py` | Multi-angle Lambertian-shaded 3D PNG renderer (`exploded`, `single`, `front`, `side`, `rear`, `top`, `cluster`) |
 
 ## Prerequisites
@@ -25,11 +29,21 @@ python freecad_runner.py locate
 
 # Run any enclosure generator, verifier, or renderer
 python freecad_runner.py run --script /path/to/build_enclosure.py
-python freecad_runner.py run --script verify_enclosure.py -- check --fcstd Enclosure.FCStd --output verification_report.json
+python freecad_runner.py run --script verify_enclosure.py -- check --fcstd Enclosure.FCStd \
+  --accessibility-spec verify_accessibility.json \
+  --slice-3mf Enclosure_Plate_Engineering_PETG_ASA.3mf \
+  --slice-visual-dir renders/slices \
+  --output verification_report.json
 python freecad_runner.py run --script render_views.py -- render --fcstd Enclosure.FCStd --out-dir renders
+
+# Standalone verification gates (Gates 1, 3, 4, 5)
+python slice_verify.py --input Enclosure_Plate_Engineering_PETG_ASA.3mf --out-gcode-dir build/gcode --merge-report verification_report.json
+python freecad_runner.py run --script slice_visual_inspect.py -- --input build/gcode/Enclosure_Plate_Engineering_PETG_ASA.gcode.3mf --out-dir renders/slices --merge-report verification_report.json
+python freecad_runner.py run --script fem_verify.py -- --spec verify_fem.json --merge-report verification_report.json
+python freecad_runner.py run --script motion_verify.py -- --spec verify_motion.json --merge-report verification_report.json
 ```
 
-Set `FREECAD_PYTHON=/path/to/freecad-python` if FreeCAD is installed in a non-standard location.
+Set `FREECAD_PYTHON=/path/to/freecad-python` if FreeCAD is installed in a non-standard location. Set `BAMBU_STUDIO_CLI=/path/to/bambu-studio` if Bambu Studio is installed outside default paths. Set `GMSH_BIN` / `CCX_BIN` to override bundled FreeCAD `gmsh` / `ccx` solvers.
 
 ## Using Inside Enclosure Repositories (`git subtree`)
 

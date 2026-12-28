@@ -90,6 +90,25 @@ REV4_BRIM_RULES: dict[tuple[str, str], tuple[str, float, float]] = {
     ("tpu_foot", "pla"): ("no_brim", 0.0, 0.10),
     ("tpu_foot", "asa"): ("no_brim", 0.0, 0.10),
     ("tpu_foot", "abs"): ("no_brim", 0.0, 0.10),
+    # Rev 4 Modular Split Couplers & Vertical Stacking Keys
+    ("coupler_key_male", "pla"): ("no_brim", 0.0, 0.10),
+    ("coupler_key_male", "asa"): ("no_brim", 0.0, 0.10),
+    ("coupler_key_male", "abs"): ("no_brim", 0.0, 0.10),
+    ("coupler_key_female", "pla"): ("outer_only", 5.0, 0.10),
+    ("coupler_key_female", "asa"): ("outer_only", 5.0, 0.10),
+    ("coupler_key_female", "abs"): ("outer_only", 5.0, 0.10),
+    ("vertical_spine_rail", "pla"): ("no_brim", 0.0, 0.10),
+    ("vertical_spine_rail", "asa"): ("no_brim", 0.0, 0.10),
+    ("vertical_spine_rail", "abs"): ("no_brim", 0.0, 0.10),
+    ("spine_spacer", "pla"): ("no_brim", 0.0, 0.10),
+    ("spine_spacer", "asa"): ("no_brim", 0.0, 0.10),
+    ("spine_spacer", "abs"): ("no_brim", 0.0, 0.10),
+    ("tower_key", "pla"): ("no_brim", 0.0, 0.10),
+    ("tower_key", "asa"): ("no_brim", 0.0, 0.10),
+    ("tower_key", "abs"): ("no_brim", 0.0, 0.10),
+    ("corner_riser", "pla"): ("no_brim", 0.0, 0.10),
+    ("corner_riser", "asa"): ("outer_only", 5.0, 0.10),
+    ("corner_riser", "abs"): ("outer_only", 5.0, 0.10),
 }
 
 
@@ -217,4 +236,109 @@ def patch_engineering_project_settings(
     cfg["brim_type"] = "outer_only"
     cfg["brim_width"] = "5"
     cfg["brim_object_gap"] = "0.1"
+    return enforce_solid_walls_project_settings(
+        json.dumps(cfg, indent=4).encode("utf-8"),
+        extra_process_keys=("brim_type", "brim_width", "brim_object_gap"),
+    )
+
+
+def enforce_solid_walls_project_settings(
+    raw_bytes: bytes,
+    extra_process_keys: tuple[str, ...] = (),
+) -> bytes:
+    """Explicitly lock 6 Arachne walls, 25% Gyroid infill & register overrides in Bambu Studio.
+
+    Populates `different_settings_to_system[0]` so Bambu Studio does not revert `wall_loops`
+    to its 2-wall `"0.20mm Standard @BBL X1C"` system default upon opening the `.3mf`.
+    """
+    cfg = json.loads(raw_bytes.decode("utf-8"))
+    locked_process = {
+        "wall_loops": "6",
+        "wall_generator": "arachne",
+        "sparse_infill_density": "25%",
+        "sparse_infill_pattern": "gyroid",
+        "reduce_infill_retraction": "0",
+    }
+    for k, v in locked_process.items():
+        cfg[k] = v
+
+    diff_list = cfg.get("different_settings_to_system")
+    if not isinstance(diff_list, list) or not diff_list:
+        diff_list = ["", "", "", "", ""]
+    existing_keys = [s for s in str(diff_list[0]).split(";") if s.strip()]
+    for k in (*locked_process.keys(), *extra_process_keys):
+        if k not in existing_keys:
+            existing_keys.append(k)
+    diff_list[0] = ";".join(existing_keys)
+    cfg["different_settings_to_system"] = diff_list
+    return json.dumps(cfg, indent=4).encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Bambu Studio Multi-Plate 2D Grid & Strict Naming Conventions (2026-12-27)
+# ---------------------------------------------------------------------------
+BAMBU_PLATE_COLS = 5
+BAMBU_PLATE_STRIDE_RATIO = 1.20  # 256.0 * 1.20 = 307.20 mm (verified Bambu Studio 2.9)
+BAMBU_FORBIDDEN_NAME_CHARS = '<>:/\\|?*"'
+_XML_ESCAPE_TOKENS = ("&lt;", "&gt;", "&quot;", "&apos;", "&amp;", "&#")
+
+
+def plate_world_origin(
+    plate_id: int,
+    plate_size_mm: float = 256.0,
+    cols: int = BAMBU_PLATE_COLS,
+) -> tuple[float, float]:
+    """Return `(x_offset, y_offset)` for a 1-indexed plate in Bambu Studio's 5-column 2D grid.
+
+    Matches `PartPlate.cpp`:
+    - `col = (plate_id - 1) % cols` -> `+col * (plate_size_mm * 1.20)`
+    - `row = (plate_id - 1) // cols` -> `-row * (plate_size_mm * 1.20)`
+    """
+    if plate_id < 1:
+        raise ValueError(f"plate_id must be >= 1, got {plate_id}")
+    if cols < 1:
+        raise ValueError(f"cols must be >= 1, got {cols}")
+    stride = float(plate_size_mm) * BAMBU_PLATE_STRIDE_RATIO
+    idx = plate_id - 1
+    return (idx % cols) * stride, -(idx // cols) * stride
+
+
+def validate_bambu_name(name: str, field: str = "name", ascii_only: bool = True) -> str:
+    """Validate that a Bambu Studio `.3mf` plate/object/title/preset name is clean.
+
+    Rejects `<>:/\\|?*\"`, `&` / XML escape sequences (`&amp;`, `&lt;`, etc.), and
+    optionally non-ASCII characters (e.g. `Ø`) so Bambu Studio opens the `.3mf` with
+    zero invalid-name dialogs.
+    """
+    text = str(name)
+    if not text.strip():
+        raise ValueError(f"Empty {field} is not allowed in Bambu Studio .3mf")
+    bad_chars = [ch for ch in BAMBU_FORBIDDEN_NAME_CHARS if ch in text]
+    if bad_chars:
+        raise ValueError(
+            f"Invalid {field} {text!r}: contains forbidden Bambu Studio character(s) {''.join(bad_chars)!r}"
+        )
+    if "&" in text or any(tok in text for tok in _XML_ESCAPE_TOKENS):
+        raise ValueError(
+            f"Invalid {field} {text!r}: contains '&' or XML escape sequence (use 'and' instead)"
+        )
+    if ascii_only and any(ord(ch) < 32 or ord(ch) > 126 for ch in text):
+        raise ValueError(
+            f"Invalid {field} {text!r}: contains non-ASCII character(s) (use ASCII e.g. 'D235' instead of 'Ø235')"
+        )
+    return text
+
+
+def patch_disable_prime_tower(raw_bytes: bytes) -> bytes:
+    """Disable the multi-color Prime Tower and register the override in Bambu Studio."""
+    cfg = json.loads(raw_bytes.decode("utf-8"))
+    cfg["enable_prime_tower"] = "0"
+    diff_list = cfg.get("different_settings_to_system")
+    if not isinstance(diff_list, list) or not diff_list:
+        diff_list = ["", "", "", "", ""]
+    keys = [s for s in str(diff_list[0]).split(";") if s.strip()]
+    if "enable_prime_tower" not in keys:
+        keys.append("enable_prime_tower")
+    diff_list[0] = ";".join(keys)
+    cfg["different_settings_to_system"] = diff_list
     return json.dumps(cfg, indent=4).encode("utf-8")
