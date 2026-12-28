@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 4: Automated headless FreeCAD 1.1 FEM structural analysis gate (Gmsh + CalculiX).
+"""Gate 5: Automated headless FreeCAD 1.1 FEM structural analysis gate (Gmsh + CalculiX).
 
 Driven by a declarative `verify_fem.json` spec, meshes real `.step` (or `.FCStd` object)
 solids with Gmsh 2nd-order `C3D10` tetrahedra (automatic `C3D4` fallback if curved
@@ -319,7 +319,7 @@ def _write_ccx_inp(
     mat: dict[str, float],
     elem_type: str = "C3D10",
 ) -> None:
-    lines = ["*HEADING", f"Gate4 CalculiX {elem_type} FEA: {inp_path.stem}", "*NODE"]
+    lines = ["*HEADING", f"Gate5 CalculiX {elem_type} FEA: {inp_path.stem}", "*NODE"]
     for nid in sorted(nodes):
         x, y, z = nodes[nid]
         lines.append(f"{nid}, {x:.6f}, {y:.6f}, {z:.6f}")
@@ -535,7 +535,7 @@ def _render_study_heatmap(
 
     fig = plt.figure(figsize=(16, 5.4), dpi=140, facecolor="#0f141a")
     fig.suptitle(
-        f"Gate 4 FEM — {name} ({load_factor:.1f}× Load, print +Z = {print_z_label})",
+        f"Gate 5 FEM — {name} ({load_factor:.1f}× Load, print +Z = {print_z_label})",
         color="#e6edf3",
         fontsize=12,
         fontweight="bold",
@@ -585,7 +585,7 @@ def _export_fcstd_obj_to_step(fcstd_path: Path, obj_name: str, out_step: Path) -
 
 def _write_summary_md(summary_md: Path, gate_report: dict[str, Any]) -> None:
     lines = [
-        "# Gate 4 — Automated FEM Structural Analysis Summary",
+        "# Gate 5 — Automated FEM Structural Analysis Summary",
         "",
         f"- **Overall Status:** {'PASSED' if gate_report['passed'] else 'FAILED'}",
         f"- **Studies Run:** {len(gate_report['studies'])}",
@@ -800,7 +800,7 @@ def run_fem_gate(
             ctx_temp.cleanup()
 
     gate_report = {
-        "gate": "gate4_fem_structural",
+        "gate": "gate5_fem_structural",
         "spec": _portable_path(spec_p, base_dir),
         "summary_md": _portable_path(out_md, base_dir),
         "renders_dir": _portable_path(out_renders, base_dir),
@@ -815,7 +815,7 @@ def run_fem_gate(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Gate 4: Headless FreeCAD 1.1 Gmsh + CalculiX FEM verification runner."
+        description="Gate 5: Headless FreeCAD 1.1 Gmsh + CalculiX FEM verification runner."
     )
     parser.add_argument("--spec", required=True, help="Path to verify_fem.json.")
     parser.add_argument("--fcstd", help="Optional .FCStd override for fcstd_object studies.")
@@ -839,7 +839,7 @@ def main(argv: list[str] | None = None) -> int:
             report_base_dir=base_dir,
         )
     except Exception as exc:
-        print(f"ERROR (Gate 4): {exc}", file=sys.stderr)
+        print(f"ERROR (Gate 5): {exc}", file=sys.stderr)
         return 1
 
     if args.output:
@@ -858,7 +858,7 @@ def main(argv: list[str] | None = None) -> int:
 
     status = "PASSED" if report["passed"] else "FAILED"
     print(
-        f"Gate 4 FEM Verification {status}: "
+        f"Gate 5 FEM Verification {status}: "
         f"{len(report['studies'])} study/studies, {len(report['failures'])} failure(s). "
         f"Summary: {args.summary_md or report['summary_md']}"
     )

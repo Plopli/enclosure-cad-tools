@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Gate 3: Automated visual analysis and rendering of sliced `.gcode.3mf` toolpaths.
+"""Gate 4: Automated visual analysis and rendering of sliced `.gcode.3mf` toolpaths.
 
 Parses sliced G-code layers (supporting both Bambu Studio 2.9 `; CHANGE_LAYER` /
 `; Z_HEIGHT:` / `; FEATURE:` and PrusaSlicer/Orca `; LAYER_CHANGE` / `; Z:` / `; TYPE:`),
-interpolates `G2`/`G3` arcs, and renders high-contrast color-coded inspection PNGs into
-`renders/slices/`:
-  1. `plate_<N>_layer01_bed_brims.png` — Layer 1 bed layout, object labels, brim rules.
+interpolates `G2`/`G3` arcs, captures bed-surface `; FEATURE: Custom` calibration/purge
+lines, and renders high-contrast color-coded inspection PNGs into `renders/slices/`:
+  1. `plate_<N>_layer01_bed_brims.png` — Layer 1 bed layout, `brim_ears`/brim rules,
+     X1C cutter keepout (`X: 0..18, Y: 0..28`), front calibration strip, and actual
+     parsed `; FEATURE: Custom` calibration/purge extrusions.
   2. `plate_<N>_critical_z_layers.png` — Auto-selected overhangs, bridges, large area
      deltas (ceilings, rabbet seams, collet jaw roots, keyhole peaks, gear profiles),
      plus optional explicit Z heights from `--spec`.
   3. `plate_<N>_perimeter_audit.png` — Mid-height zoomed perimeter audit + synthesized
      vertical X-Z cross-section slice showing solid wall continuity.
 
-Also runs automated G-code/raster heuristics (disconnected floating islands, excessive
-unsupported overhang chains, brim touching `no_brim` parts, wall-loop regression, and
-unexpected supports).
+Also runs automated G-code/raster heuristics (disconnected floating islands, calibration
+line overlap `< 2.0 mm`, excessive unsupported overhang chains, brim touching `no_brim`
+parts, wall-loop regression, and unexpected supports).
 """
 
 from __future__ import annotations
@@ -65,6 +67,7 @@ FEATURE_COLORS: dict[str, str] = {
     "support": "#ff006e",
     "support interface": "#ff4d9e",
     "floating vertical shell": "#ff1744",
+    "custom calibration": "#00f5d4",
     "other": "#6c757d",
 }
 
@@ -76,10 +79,15 @@ LEGEND_ORDER = [
     ("sparse infill", "Sparse infill"),
     ("internal solid infill", "Solid infill / surfaces"),
     ("gap infill", "Gap infill"),
-    ("brim", "Brim"),
+    ("brim", "Brim / Ears"),
+    ("custom calibration", "Custom cal / purge"),
     ("support", "Support"),
     ("floating vertical shell", "Floating shell"),
 ]
+
+X1C_CUTTER_KEEPOUT = (0.0, 18.0, 0.0, 28.0)
+X1C_FRONT_CAL_ZONE = (18.0, 240.0, 1.0, 15.0)
+X1C_CAL_MIN_CLR_MM = 2.0
 
 
 def _portable_path(raw_path: str | Path, base_dir: Path | None = None) -> str:
@@ -255,6 +263,7 @@ def parse_gcode_layers(gcode_text: str) -> tuple[list[dict[str, Any]], dict[str,
     cur_feature = "custom"
     cur_obj_id = ""
     layers: list[dict[str, Any]] = []
+    custom_bed_segs: list[tuple[float, float, float, float]] = []
 
     def _new_layer(idx: int, z_val: float) -> dict[str, Any]:
         return {
@@ -347,6 +356,17 @@ def parse_gcode_layers(gcode_text: str) -> tuple[list[dict[str, Any]], dict[str,
         else:
             e_delta = 0.0
 
+        # Capture bed-surface `; FEATURE: Custom` calibration / front-purge lines (start G-code or Layer 1)
+        if cur_feature == "custom" and e_delta > 1e-6 and (abs(new_x - cur_x) > 1e-4 or abs(new_y - cur_y) > 1e-4):
+            if (
+                0.0 <= cur_x <= 256.0
+                and 0.0 <= new_x <= 256.0
+                and 0.0 <= cur_y <= 256.0
+                and 0.0 <= new_y <= 256.0
+                and 0.05 <= new_z <= 0.45
+            ):
+                custom_bed_segs.append((cur_x, cur_y, new_x, new_y))
+
         if layers and e_delta > 1e-6 and cur_feature != "custom":
             if cmd in ("G2", "G3") and ("I" in params or "J" in params):
                 segs = _interpolate_arc(
@@ -392,6 +412,10 @@ def parse_gcode_layers(gcode_text: str) -> tuple[list[dict[str, Any]], dict[str,
         for feat, segs in lyr["segs_by_feat"].items():
             np_map[feat] = np.asarray(segs, dtype=np.float32)
         lyr["segs_by_feat"] = np_map
+    if layers and custom_bed_segs:
+        layers[0]["custom_bed_segs"] = np.asarray(custom_bed_segs, dtype=np.float32)
+    elif layers:
+        layers[0]["custom_bed_segs"] = np.zeros((0, 4), dtype=np.float32)
 
     return layers, config_kv
 
@@ -471,20 +495,28 @@ def _check_floating_islands(
 
     findings: list[dict[str, Any]] = []
 
-    def _rasterize(segs: np.ndarray, xmin: float, ymin: float, nx: int, ny: int) -> np.ndarray:
+    def _rasterize(segs: np.ndarray, xmin: float, ymin: float, nx: int, ny: int, eff_c: float) -> np.ndarray:
         grid = np.zeros((ny, nx), dtype=bool)
         if len(segs) == 0:
             return grid
         dx = segs[:, 2] - segs[:, 0]
         dy = segs[:, 3] - segs[:, 1]
         lens = np.hypot(dx, dy)
-        # Vectorized dense sampling at ~cell_mm/2 spacing
-        for s0x, s0y, s1x, s1y, ln in zip(segs[:, 0], segs[:, 1], segs[:, 2], segs[:, 3], lens):
-            n_pts = max(2, min(64, int(math.ceil(ln / (cell_mm * 0.6))) + 1))
-            xs = np.linspace(s0x, s1x, n_pts)
-            ys = np.linspace(s0y, s1y, n_pts)
-            ix = np.clip(((xs - xmin) / cell_mm).astype(np.int32), 0, nx - 1)
-            iy = np.clip(((ys - ymin) / cell_mm).astype(np.int32), 0, ny - 1)
+        # Adaptive continuous sampling along every segment without dotted gaps
+        max_len = float(lens.max())
+        step = max(eff_c * 0.75, 0.35)
+        n_steps = max(2, min(512, int(math.ceil(max_len / step)) + 1))
+        # Batch short segments tightly vs long segments to stay blazingly fast
+        short_mask = lens <= (step * 8.0)
+        for mask, ns in ((short_mask, 8), (~short_mask, n_steps)):
+            sub = segs[mask]
+            if len(sub) == 0:
+                continue
+            u = np.linspace(0.0, 1.0, ns, dtype=np.float32)[None, :]
+            xs = sub[:, 0:1] + (sub[:, 2:3] - sub[:, 0:1]) * u
+            ys = sub[:, 1:2] + (sub[:, 3:4] - sub[:, 1:2]) * u
+            ix = np.clip(((xs - xmin) / eff_c).astype(np.int32), 0, nx - 1)
+            iy = np.clip(((ys - ymin) / eff_c).astype(np.int32), 0, ny - 1)
             grid[iy, ix] = True
         return grid
 
@@ -532,9 +564,9 @@ def _check_floating_islands(
             eff_cell = cell_mm
             eff_dil = dilate_cells
 
-        prev_grid = _rasterize(prev_segs, xmin, ymin, nx, ny)
+        prev_grid = _rasterize(prev_segs, xmin, ymin, nx, ny, eff_cell)
         support_mask = _dilate(prev_grid, eff_dil)
-        cur_grid = _rasterize(cur_segs, xmin, ymin, nx, ny)
+        cur_grid = _rasterize(cur_segs, xmin, ymin, nx, ny, eff_cell)
 
         # Connected components over cur_grid (4/8-connected BFS on occupied pixels only)
         ys_occ, xs_occ = np.nonzero(cur_grid)
@@ -674,13 +706,28 @@ def _render_layer1_bed(
     plate_idx: int,
     out_png: Path,
 ) -> None:
-    fig, ax = plt.subplots(figsize=(10.5, 9.0), dpi=150, facecolor=CANVAS_BG)
+    fig, ax = plt.subplots(figsize=(10.5, 9.5), dpi=150, facecolor=CANVAS_BG)
     _draw_layer(ax, lyr0, lw=1.0)
-    xmin, xmax, ymin, ymax = _layer_bounds(lyr0, pad=10.0)
-    # Show bed reference frame when zoomed within 256 x 256 bed
-    ax.add_patch(Rectangle((0, 0), 256, 256, fill=False, edgecolor="#484f58", lw=1.0, ls="--"))
-    ax.set_xlim(xmin, xmax)
-    ax.set_ylim(ymin, ymax)
+    custom_segs = lyr0.get("custom_bed_segs")
+    has_custom = custom_segs is not None and len(custom_segs) > 0
+    if has_custom:
+        segs_3d = np.stack([custom_segs[:, :2], custom_segs[:, 2:]], axis=1)
+        ax.add_collection(
+            LineCollection(segs_3d, colors=FEATURE_COLORS["custom calibration"], linewidths=1.8, alpha=0.98)
+        )
+
+    # Full bed reference + X1C cutter keepout + front calibration zone overlay
+    ax.add_patch(Rectangle((0, 0), 256, 256, fill=False, edgecolor="#484f58", lw=1.1, ls="--"))
+    cx0, cx1, cy0, cy1 = X1C_CUTTER_KEEPOUT
+    ax.add_patch(Rectangle((cx0, cy0), cx1 - cx0, cy1 - cy0, facecolor="#ff3b30", edgecolor="#ff6b6b", alpha=0.22, lw=1.2, ls="--"))
+    ax.text(cx0 + 9.0, cy0 + 14.0, "CUTTER", color="#ff8787", fontsize=6, ha="center", va="center", fontweight="bold")
+    fx0, fx1, fy0, fy1 = X1C_FRONT_CAL_ZONE
+    ax.add_patch(Rectangle((fx0, fy0), fx1 - fx0, fy1 - fy0, facecolor="#f59f00", edgecolor="#fcc419", alpha=0.14, lw=1.0, ls="--"))
+    cal_lbl = "X1C CAL / PURGE STRIP (BYPASSED)" if not has_custom else "X1C CAL / PURGE STRIP (Y<15mm)"
+    ax.text(0.5 * (fx0 + fx1), 0.5 * (fy0 + fy1) + 4.5, cal_lbl, color="#ffd43b", fontsize=6.5, ha="center", va="bottom", fontweight="bold")
+
+    ax.set_xlim(-6.0, 262.0)
+    ax.set_ylim(-6.0, 262.0)
 
     # Label each object using its Layer 1 wall centroid + brim rule
     seen_labels: set[str] = set()
@@ -696,17 +743,21 @@ def _render_layer1_bed(
         cx, cy = float(arr[:, 0].mean()), float(arr[:, 1].mean())
         ometa = meta["inst_to_obj"].get(iid) or meta["obj_by_name"].get(oname)
         eff_brim = (ometa["brim_type"] if ometa else None) or meta["global_brim"]
-        tag = "NO_BRIM" if eff_brim == "no_brim" else f"BRIM:{eff_brim}"
+        if eff_brim == "no_brim":
+            tag, col = "NO_BRIM", "#7ee787"
+        elif eff_brim == "brim_ears":
+            tag, col = "BRIM_EARS", "#74c0fc"
+        else:
+            tag, col = f"BRIM:{eff_brim}", "#ffa657"
         key = f"{iid}:{oname}"
         if key in seen_labels:
             continue
         seen_labels.add(key)
-        col = "#7ee787" if eff_brim == "no_brim" else "#ffa657"
         ax.text(
             cx,
             cy,
             f"{oname}\n[{tag}]",
-            fontsize=6.5,
+            fontsize=6.2,
             color=col,
             ha="center",
             va="center",
@@ -714,6 +765,8 @@ def _render_layer1_bed(
         )
 
     present = set(lyr0["segs_by_feat"].keys())
+    if has_custom:
+        present.add("custom calibration")
     handles = _build_legend_handles(present)
     if handles:
         ax.legend(
@@ -725,9 +778,9 @@ def _render_layer1_bed(
             fontsize=7.5,
         )
     ax.set_title(
-        f"Plate {plate_idx} — Layer 1 (Z = {lyr0['z']:.2f} mm) Bed Layout & Brim Audit",
+        f"Plate {plate_idx} — Layer 1 (Z = {lyr0['z']:.2f} mm) Bed, Brim/Ears & X1C Calibration Overlay",
         color=TEXT_FG,
-        fontsize=12,
+        fontsize=11.5,
         fontweight="bold",
         pad=10,
     )
@@ -1045,6 +1098,21 @@ def inspect_sliced_3mf(
                         p_failures.append(msg)
                         brim_touch_failures.append({"name": oname, "identify_id": iid, "min_dist_mm": round(d_brim, 3)})
 
+            # Calibration/purge line overlap heuristic on Layer 1
+            custom_segs = lyr0.get("custom_bed_segs")
+            cal_min_clr = float("inf")
+            if custom_segs is not None and len(custom_segs) > 0:
+                l1_all = _all_layer_segs(lyr0)
+                if len(l1_all) > 0:
+                    c_pts = [(float(s[0]), float(s[1])) for s in custom_segs] + [(float(s[2]), float(s[3])) for s in custom_segs]
+                    p_pts = [(float(s[0]), float(s[1])) for s in l1_all] + [(float(s[2]), float(s[3])) for s in l1_all]
+                    cal_min_clr = _min_brim_to_wall_dist(c_pts, p_pts)
+                    if math.isfinite(cal_min_clr) and cal_min_clr < X1C_CAL_MIN_CLR_MM:
+                        p_failures.append(
+                            f"Calibration/purge overlap risk: min clearance {cal_min_clr:.2f} mm "
+                            f"< {X1C_CAL_MIN_CLR_MM:.1f} mm"
+                        )
+
             # Render the 3 required inspection PNGs per plate
             stem_prefix = f"{src.stem.replace('.gcode', '')}_plate_{pidx}"
             p1_png = renders_dir / f"{stem_prefix}_layer01_bed_brims.png"
@@ -1084,13 +1152,15 @@ def inspect_sliced_3mf(
                     for lyr, r in critical
                 ],
                 "brim_touch_failures": brim_touch_failures,
+                "custom_bed_segments": int(len(custom_segs)) if custom_segs is not None else 0,
+                "min_calibration_clearance_mm": round(cal_min_clr, 3) if math.isfinite(cal_min_clr) else None,
                 "warnings": p_warnings,
                 "failures": p_failures,
                 "renders": plate_pngs,
             })
 
     return {
-        "gate": "gate3_slice_visual_inspect",
+        "gate": "gate4_slice_visual_inspect",
         "source_gcode_3mf": _portable_path(src, report_base_dir),
         "renders_dir": _portable_path(renders_dir, report_base_dir),
         "passed": not all_failures and bool(plate_reports),
@@ -1102,7 +1172,7 @@ def inspect_sliced_3mf(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Gate 3: Render & audit sliced .gcode.3mf toolpaths into renders/slices/."
+        description="Gate 4: Render & audit sliced .gcode.3mf toolpaths into renders/slices/."
     )
     parser.add_argument("--input", required=True, help="Path to sliced .gcode.3mf archive.")
     parser.add_argument("--out-dir", default="renders/slices", help="Directory for slice inspection PNGs.")
@@ -1156,7 +1226,7 @@ def main(argv: list[str] | None = None) -> int:
 
     status = "PASSED" if report["passed"] else "FAILED"
     print(
-        f"Gate 3 Slice Visual Inspection {status}: "
+        f"Gate 4 Slice Visual Inspection {status}: "
         f"{len(report['rendered_pngs'])} PNG(s) saved to {args.out_dir}, "
         f"{len(report['failures'])} failure(s)."
     )

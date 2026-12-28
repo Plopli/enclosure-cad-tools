@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 5: Full-cycle coupled kinematic simulation & B-Rep interference gate.
+"""Gate 6: Full-cycle coupled kinematic simulation & B-Rep interference gate.
 
 Driven by a declarative `verify_motion.json` spec, steps every coupled degree of freedom
 (rotating gears/cranks/cams, translating carriages/leadscrews, latch extremes) through a
@@ -144,7 +144,7 @@ def _render_keyframe_strip(
     n = max(1, len(frames))
     fig = plt.figure(figsize=(4.6 * n, 4.8), dpi=140, facecolor="#0f141a")
     fig.suptitle(
-        f"Gate 5 Motion Keyframes — {cycle_name}",
+        f"Gate 6 Motion Keyframes — {cycle_name}",
         color="#e6edf3",
         fontsize=12,
         fontweight="bold",
@@ -268,7 +268,7 @@ def _render_clearance_plot(
     ax2.legend(fontsize=7.5, facecolor="#0d1117", edgecolor="#30363d", labelcolor="#e6edf3")
 
     fig.suptitle(
-        f"Gate 5 Dynamic Sweep Telemetry — {cycle_name}",
+        f"Gate 6 Dynamic Sweep Telemetry — {cycle_name}",
         color="#e6edf3",
         fontsize=12,
         fontweight="bold",
@@ -497,7 +497,7 @@ def run_motion_gate(
         FreeCAD.closeDocument(doc.Name)
 
     return {
-        "gate": "gate5_motion_simulation",
+        "gate": "gate6_motion_simulation",
         "spec": _portable_path(spec_p, base_dir),
         "fcstd": _portable_path(fcstd_path, base_dir),
         "renders_dir": _portable_path(out_renders, base_dir),
@@ -510,7 +510,7 @@ def run_motion_gate(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Gate 5: Full-cycle coupled B-Rep kinematic interference verifier."
+        description="Gate 6: Full-cycle coupled B-Rep kinematic interference verifier."
     )
     parser.add_argument("--spec", required=True, help="Path to verify_motion.json.")
     parser.add_argument("--fcstd", help="Optional .FCStd override.")
@@ -531,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
             report_base_dir=base_dir,
         )
     except Exception as exc:
-        print(f"ERROR (Gate 5): {exc}", file=sys.stderr)
+        print(f"ERROR (Gate 6): {exc}", file=sys.stderr)
         return 1
 
     if args.output:
@@ -550,7 +550,7 @@ def main(argv: list[str] | None = None) -> int:
 
     status = "PASSED" if report["passed"] else "FAILED"
     print(
-        f"Gate 5 Motion Verification {status}: "
+        f"Gate 6 Motion Verification {status}: "
         f"{len(report['cycles'])} cycle(s), {len(report['failures'])} failure(s)."
     )
     for c in report["cycles"]:

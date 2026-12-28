@@ -523,9 +523,11 @@ def cmd_check(args: argparse.Namespace) -> int:
                 col_tol=float(getattr(args, "accessibility_tol", 1e-4)),
             )
 
-        # Gate 1 (& optional Gate 3): Headless Bambu Studio CLI slicing + visual toolpath audit
+        # Gate 1 (Slicer), Gate 2 (X1C Calibration/Keepout) & optional Gate 4 (Visual toolpaths)
         slicer_gate: dict[str, Any] | None = None
+        calibration_gate: dict[str, Any] | None = None
         slice_visual_gate: dict[str, Any] | None = None
+        notices: list[str] = []
         slice_inputs = getattr(args, "slice_3mf", None)
         slice_vis_dir = getattr(args, "slice_visual_dir", None)
         if slice_inputs:
@@ -539,9 +541,13 @@ def cmd_check(args: argparse.Namespace) -> int:
                     allow_supports=bool(getattr(args, "allow_supports", False)),
                     expected_wall_loops=getattr(args, "expected_wall_loops", None),
                     expected_flow_ratio=getattr(args, "expected_flow_ratio", None),
+                    require_pla_eng_plate=bool(getattr(args, "require_pla_eng_plate", False)),
                     out_gcode_dir=gcode_keep_dir,
                     report_base_dir=out_dir,
                 )
+                calibration_gate = slicer_gate.get("calibration_gate")
+                if calibration_gate:
+                    notices.extend(calibration_gate.get("notices", []))
                 if slice_vis_dir and saved_gcodes:
                     import slice_visual_inspect
 
@@ -565,14 +571,14 @@ def cmd_check(args: argparse.Namespace) -> int:
                         if not res_v.get("passed", False):
                             vis_failures.extend(res_v.get("failures", []))
                     slice_visual_gate = {
-                        "gate": "gate3_slice_visual_inspect",
+                        "gate": "gate4_slice_visual_inspect",
                         "passed": not vis_failures and bool(vis_results),
                         "rendered_pngs": vis_pngs,
                         "failures": vis_failures,
                         "archives": vis_results,
                     }
 
-        # Gate 4: Automated FEM structural analysis gate
+        # Gate 5: Automated FEM structural analysis gate
         fem_gate: dict[str, Any] | None = None
         if getattr(args, "fem_spec", None):
             _ensure_local_scripts_path()
@@ -584,7 +590,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 report_base_dir=out_dir,
             )
 
-        # Gate 5: Full motion simulation & dynamic B-Rep interference gate
+        # Gate 6: Full motion simulation & dynamic B-Rep interference gate
         motion_gate: dict[str, Any] | None = None
         if getattr(args, "motion_spec", None):
             _ensure_local_scripts_path()
@@ -611,6 +617,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             and not acc_failures
             and not pocket_failures
             and (slicer_gate is None or bool(slicer_gate.get("passed", False)))
+            and (calibration_gate is None or bool(calibration_gate.get("passed", False)))
             and (slice_visual_gate is None or bool(slice_visual_gate.get("passed", False)))
             and (fem_gate is None or bool(fem_gate.get("passed", False)))
             and (motion_gate is None or bool(motion_gate.get("passed", False)))
@@ -646,6 +653,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         }
         if slicer_gate is not None:
             report["slicer_gate"] = slicer_gate
+        if calibration_gate is not None:
+            report["calibration_gate"] = calibration_gate
+        if notices:
+            report["notices"] = notices
         if slice_visual_gate is not None:
             report["slice_visual_gate"] = slice_visual_gate
         if fem_gate is not None:
@@ -661,12 +672,14 @@ def cmd_check(args: argparse.Namespace) -> int:
         extra_summary = []
         if slicer_gate is not None:
             extra_summary.append(f"gate1_slicer={'PASS' if slicer_gate['passed'] else 'FAIL'}")
+        if calibration_gate is not None:
+            extra_summary.append(f"gate2_calibration={'PASS' if calibration_gate['passed'] else 'FAIL'}")
         if slice_visual_gate is not None:
-            extra_summary.append(f"gate3_visual={'PASS' if slice_visual_gate['passed'] else 'FAIL'}")
+            extra_summary.append(f"gate4_visual={'PASS' if slice_visual_gate['passed'] else 'FAIL'}")
         if fem_gate is not None:
-            extra_summary.append(f"gate4_fem={'PASS' if fem_gate['passed'] else 'FAIL'}")
+            extra_summary.append(f"gate5_fem={'PASS' if fem_gate['passed'] else 'FAIL'}")
         if motion_gate is not None:
-            extra_summary.append(f"gate5_motion={'PASS' if motion_gate['passed'] else 'FAIL'}")
+            extra_summary.append(f"gate6_motion={'PASS' if motion_gate['passed'] else 'FAIL'}")
         extra_str = (", " + ", ".join(extra_summary)) if extra_summary else ""
         print(
             f"Verification {status}: {len(manifold_failures)} manifold errors, "
@@ -679,6 +692,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             f"{len(acc_failures)} accessibility errors, {len(pocket_failures)} blind-pocket errors"
             f"{extra_str}. Details: {out_path}"
         )
+        for n_msg in notices:
+            print(f"  {n_msg}")
         return 0 if passed else 1
     finally:
         FreeCAD.closeDocument(doc.Name)
@@ -2393,48 +2408,53 @@ def main() -> int:
         "--split-coupler-spec-json",
         help="Optional JSON spec for secondary dovetail, horizontal split-coupler, and vertical V2/V1 stack checks.",
     )
-    # Gate 2: Ray-cast / swept-corridor accessibility & blind-pocket assertions
+    # Gate 3: Ray-cast / swept-corridor accessibility & blind-pocket assertions
     p_chk.add_argument(
         "--accessibility-spec",
-        help="Gate 2 JSON spec defining corridors, pockets, tongue_roots, and allow_sealed_voids.",
+        help="Gate 3 JSON spec defining corridors, pockets, tongue_roots, and allow_sealed_voids.",
     )
     p_chk.add_argument(
         "--auto-accessibility",
         action="store_true",
-        help="Force auto-generation of default Gate 2 corridors (D1, S2, ports, sealed internal voids).",
+        help="Force auto-generation of default Gate 3 corridors (D1, S2, ports, sealed internal voids).",
     )
     p_chk.add_argument(
         "--no-auto-accessibility",
         action="store_true",
-        help="Disable auto-generated Gate 2 corridors even when specs are passed.",
+        help="Disable auto-generated Gate 3 corridors even when specs are passed.",
     )
     p_chk.add_argument(
         "--accessibility-tol",
         type=float,
         default=1e-4,
-        help="Max allowed B-Rep intersection volume (mm^3) for Gate 2 corridors (default 0.0001).",
+        help="Max allowed B-Rep intersection volume (mm^3) for Gate 3 corridors (default 0.0001).",
     )
-    # Gate 1 & Gate 3: Headless Bambu Studio CLI slicing & toolpath visual inspection
+    # Gate 1 (Slicer), Gate 2 (X1C Calibration) & Gate 4 (Visual toolpaths)
     p_chk.add_argument(
         "--slice-3mf",
         nargs="+",
-        help="Gate 1: One or more .3mf plates to slice and verify via Bambu Studio CLI.",
+        help="Gate 1/2: One or more .3mf plates to slice and verify via Bambu Studio CLI.",
     )
     p_chk.add_argument(
         "--allow-supports",
         action="store_true",
-        help="Allow support extrusions during Gate 1 / Gate 3 verification.",
+        help="Allow support extrusions during Gate 1 / Gate 4 verification.",
     )
-    p_chk.add_argument("--expected-wall-loops", type=int, help="Gate 1/3 expected wall_loops override.")
+    p_chk.add_argument("--expected-wall-loops", type=int, help="Gate 1/4 expected wall_loops override.")
     p_chk.add_argument("--expected-flow-ratio", type=float, help="Gate 1 expected filament_flow_ratio.")
     p_chk.add_argument(
-        "--slice-visual-dir",
-        help="Gate 3: Output directory for color-coded sliced-layer inspection PNGs (e.g. renders/slices).",
+        "--require-pla-eng-plate",
+        action="store_true",
+        help="Gate 1: Enforce PLA Engineering Plate 55 C and Aux fan 0% assertions.",
     )
-    p_chk.add_argument("--slice-visual-spec", help="Gate 3: Optional JSON spec (explicit z_heights_mm, thresholds).")
-    # Gate 4 & Gate 5: FEM structural & full-cycle motion simulation gates
-    p_chk.add_argument("--fem-spec", help="Gate 4: Path to verify_fem.json for Gmsh + CalculiX FEA gate.")
-    p_chk.add_argument("--motion-spec", help="Gate 5: Path to verify_motion.json for full kinematic sweep gate.")
+    p_chk.add_argument(
+        "--slice-visual-dir",
+        help="Gate 4: Output directory for color-coded sliced-layer inspection PNGs (e.g. renders/slices).",
+    )
+    p_chk.add_argument("--slice-visual-spec", help="Gate 4: Optional JSON spec (explicit z_heights_mm, thresholds).")
+    # Gate 5 & Gate 6: FEM structural & full-cycle motion simulation gates
+    p_chk.add_argument("--fem-spec", help="Gate 5: Path to verify_fem.json for Gmsh + CalculiX FEA gate.")
+    p_chk.add_argument("--motion-spec", help="Gate 6: Path to verify_motion.json for full kinematic sweep gate.")
     p_chk.set_defaults(func=cmd_check)
 
     args = parser.parse_args()

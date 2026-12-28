@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Gate 1: Headless Bambu Studio CLI slicer verification for .3mf print plates.
+"""Gate 1 & Gate 2: Headless Bambu Studio CLI slicer & X1C calibration interference verifier.
 
-Auto-locates Bambu Studio (`BAMBU_STUDIO_CLI` env var or standard install paths),
-slices every plate headlessly into a `.gcode.3mf`, parses `result.json`,
-`Metadata/slice_info.config`, and `Metadata/plate_*.gcode`, and asserts:
-  1. Exit code 0, zero floating-region / empty-layer / out-of-bounds / collision errors.
-  2. Zero support extrusions (`support_used == false`, `support_weight == 0`, zero
-     `; FEATURE: Support` / `; TYPE:Support` extrusion moves) unless `--allow-supports`.
-  3. Critical override survival (wall loops, filament flow ratio, and per-object
-     brim presence/absence matching `Metadata/model_settings.config`).
+Gate 1 — Bambu Studio CLI Slicer Gate:
+  - Auto-locates Bambu Studio CLI (`BAMBU_STUDIO_CLI` or standard OS install paths).
+  - Slices every plate headlessly into `.gcode.3mf`.
+  - Asserts exit code `0`, zero floating/empty/out-of-bounds/collision warnings,
+    zero support extrusions (unless `--allow-supports`), and override survival
+    (`wall_loops`, `filament_flow_ratio`, per-object `brim_ears` / `outer_only` / `no_brim`,
+    PLA Aux fan `0%` (`M106 P2 S0` after `; CHANGE_LAYER`), and Engineering Plate `55 C`).
 
-All recorded report paths are portable (relative POSIX or basename) so no local user
-home directories leak into committed JSON reports.
+Gate 2 — X1C Extrusion Calibration & Front-Purge Interference Gate:
+  - Extracts actual Layer-1 / start-G-code bed-surface `; FEATURE: Custom` extrusions
+    (`0 <= X,Y <= 256`, `0.05 <= Z <= 0.45`, excluding rear chute wipes).
+  - Asserts zero intersection with the X1C front-left cutter keepout (`X: 0..18, Y: 0..28`)
+    and `>= 2.0 mm` 2D clearance between every Custom calibration/purge segment and every
+    Layer-1 part, brim, and mouse-ear extrusion.
+  - Recognizes `X1C_FRONT_CALIBRATION_BYPASSED` oversized-part marker, asserts `0` bed-surface
+    Custom segments, and emits a prominent `NOTICE` reminding the user to uncheck
+    **Flow Dynamics Calibration** when sending the plate to the X1C.
 """
 
 from __future__ import annotations
@@ -32,6 +38,14 @@ from typing import Any
 
 
 _FLOAT_RE = re.compile(r"([XYZEIJF])([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)")
+_M106_P2_RE = re.compile(r"^M106\s+P2\s+S(\d+(?:\.\d+)?)", re.IGNORECASE)
+_M140_M190_RE = re.compile(r"^(M140|M190)\s+S(\d+(?:\.\d+)?)", re.IGNORECASE)
+
+CALIBRATION_BYPASS_MARKER = "X1C_FRONT_CALIBRATION_BYPASSED"
+X1C_CUTTER_KEEPOUT = (0.0, 18.0, 0.0, 28.0)  # (xmin, xmax, ymin, ymax)
+X1C_FRONT_SAFE_Y_MIN = 15.0
+X1C_CALIBRATION_MIN_CLR_MM = 2.0
+
 _BAD_WARNING_TOKENS = (
     "floating",
     "empty layer",
@@ -48,7 +62,6 @@ _BAD_WARNING_TOKENS = (
 
 
 def _portable_path(raw_path: str | Path, base_dir: Path | None = None) -> str:
-    """Return a relative POSIX path (or basename fallback) without user home prefixes."""
     candidate = Path(raw_path)
     if not candidate.is_absolute():
         return candidate.as_posix()
@@ -131,10 +144,7 @@ def _parse_int(val: Any, default: int | None = None) -> int | None:
 def _parse_float_list(raw: Any) -> list[float]:
     if raw is None:
         return []
-    if isinstance(raw, list):
-        items = raw
-    else:
-        items = [s.strip() for s in str(raw).split(",") if s.strip()]
+    items = raw if isinstance(raw, list) else [s.strip() for s in str(raw).split(",") if s.strip()]
     out: list[float] = []
     for item in items:
         try:
@@ -161,15 +171,13 @@ def inspect_input_3mf(path_3mf: Path) -> dict[str, Any]:
                 zf.read("Metadata/project_settings.config").decode("utf-8", errors="replace")
             )
         if "Metadata/model_settings.config" in names:
-            xml_bytes = zf.read("Metadata/model_settings.config")
-            root = ET.fromstring(xml_bytes)
+            root = ET.fromstring(zf.read("Metadata/model_settings.config"))
             for obj_el in root.findall("object"):
                 oid = obj_el.attrib.get("id", "")
-                meta: dict[str, str] = {}
-                for md in obj_el.findall("metadata"):
-                    k = md.attrib.get("key")
-                    if k is not None:
-                        meta[k] = md.attrib.get("value", "")
+                meta = {
+                    md.attrib.get("key", ""): md.attrib.get("value", "")
+                    for md in obj_el.findall("metadata")
+                }
                 objects[oid] = {
                     "object_id": oid,
                     "name": meta.get("name", f"object_{oid}"),
@@ -179,11 +187,10 @@ def inspect_input_3mf(path_3mf: Path) -> dict[str, Any]:
                     "extruder": _parse_int(meta.get("extruder")),
                 }
             for plate_el in root.findall("plate"):
-                pmeta: dict[str, str] = {}
-                for md in plate_el.findall("metadata"):
-                    k = md.attrib.get("key")
-                    if k is not None:
-                        pmeta[k] = md.attrib.get("value", "")
+                pmeta = {
+                    md.attrib.get("key", ""): md.attrib.get("value", "")
+                    for md in plate_el.findall("metadata")
+                }
                 pidx = _parse_int(pmeta.get("plater_id"), 1) or 1
                 insts: list[dict[str, str]] = []
                 for inst in plate_el.findall("model_instance"):
@@ -202,31 +209,34 @@ def inspect_input_3mf(path_3mf: Path) -> dict[str, Any]:
     global_brim_w = float(project_cfg.get("brim_width", 0) or 0)
     ftypes_raw = project_cfg.get("filament_type", [])
     ftypes = [str(f).strip().upper() for f in ftypes_raw] if isinstance(ftypes_raw, list) else []
+    start_gc = str(project_cfg.get("machine_start_gcode", ""))
 
     return {
         "wall_loops": _parse_int(project_cfg.get("wall_loops")),
         "wall_generator": str(project_cfg.get("wall_generator", "")).strip(),
+        "curr_bed_type": str(project_cfg.get("curr_bed_type", "")).strip(),
+        "auxiliary_fan": str(project_cfg.get("auxiliary_fan", "")).strip(),
+        "additional_cooling_fan_speed": _parse_float_list(project_cfg.get("additional_cooling_fan_speed")),
+        "eng_plate_temp": _parse_float_list(project_cfg.get("eng_plate_temp")),
+        "eng_plate_temp_initial_layer": _parse_float_list(project_cfg.get("eng_plate_temp_initial_layer")),
         "filament_types": ftypes,
         "filament_flow_ratio": _parse_float_list(project_cfg.get("filament_flow_ratio")),
         "brim_type": global_brim,
         "brim_width": global_brim_w,
         "enable_support": _as_bool(project_cfg.get("enable_support", "0")),
         "sparse_infill_density": str(project_cfg.get("sparse_infill_density", "")).strip(),
-        "different_settings_to_system": project_cfg.get("different_settings_to_system", []),
+        "calibration_bypassed": CALIBRATION_BYPASS_MARKER in start_gc,
         "objects": objects,
         "plates": plates,
     }
 
 
 def _parse_gcode_config_and_stats(gcode_text: str) -> dict[str, Any]:
-    """Parse config block, feature extrusion counts, layers, and Layer 1 per-object XY points."""
+    """Parse config block, fan/bed commands, feature counts, Layer 1 points, and Custom bed segments."""
     config_kv: dict[str, str] = {}
     in_cfg = False
     relative_e = True
-    cur_x = 0.0
-    cur_y = 0.0
-    cur_z = 0.0
-    cur_e = 0.0
+    cur_x = cur_y = cur_z = cur_e = 0.0
     layer_count = 0
     in_layer = False
     feature = ""
@@ -234,9 +244,15 @@ def _parse_gcode_config_and_stats(gcode_text: str) -> dict[str, Any]:
     support_extrusion_lines = 0
     total_extrusion_lines = 0
     layer1_brim_pts: list[tuple[float, float]] = []
+    layer1_all_pts: list[tuple[float, float]] = []
+    layer1_all_segs: list[tuple[float, float, float, float]] = []
     layer1_wall_pts_by_obj: dict[str, list[tuple[float, float]]] = {}
     layer1_brim_count_by_obj: dict[str, int] = {}
     feature_counts: dict[str, int] = {}
+    custom_bed_segs: list[tuple[float, float, float, float]] = []
+    m106_p2_in_layers: list[float] = []
+    bed_temps_set: list[float] = []
+    cal_bypassed_marker = CALIBRATION_BYPASS_MARKER in gcode_text
 
     for raw in gcode_text.splitlines():
         line = raw.strip()
@@ -250,8 +266,7 @@ def _parse_gcode_config_and_stats(gcode_text: str) -> dict[str, Any]:
             continue
         if in_cfg:
             if line.startswith(";") and "=" in line:
-                body = line[1:].strip()
-                key, _, val = body.partition("=")
+                key, _, val = line[1:].strip().partition("=")
                 config_kv[key.strip()] = val.strip()
             continue
 
@@ -274,11 +289,23 @@ def _parse_gcode_config_and_stats(gcode_text: str) -> dict[str, Any]:
         if line.startswith(";"):
             continue
 
-        # Strip inline comment
+        # Strip inline comment for command parsing
         if ";" in line:
             line = line.split(";", 1)[0].strip()
             if not line:
                 continue
+
+        # Fan & bed temperature telemetry
+        m_p2 = _M106_P2_RE.match(line)
+        if m_p2 and in_layer:
+            m106_p2_in_layers.append(float(m_p2.group(1)))
+            continue
+        m_bed = _M140_M190_RE.match(line)
+        if m_bed:
+            tv = float(m_bed.group(2))
+            if tv > 0.0:
+                bed_temps_set.append(tv)
+            continue
 
         if line.startswith("M82"):
             relative_e = False
@@ -307,48 +334,68 @@ def _parse_gcode_config_and_stats(gcode_text: str) -> dict[str, Any]:
         else:
             e_delta = 0.0
 
-        is_extruding = in_layer and e_delta > 1e-6 and feature.lower() != "custom"
-        if is_extruding:
+        feat_low = feature.lower()
+        moved_xy = abs(new_x - cur_x) > 1e-4 or abs(new_y - cur_y) > 1e-4
+
+        # Capture bed-surface `; FEATURE: Custom` extrusions (calibration & front purge lines)
+        if feat_low == "custom" and e_delta > 1e-6 and moved_xy:
+            if (
+                0.0 <= cur_x <= 256.0
+                and 0.0 <= new_x <= 256.0
+                and 0.0 <= cur_y <= 256.0
+                and 0.0 <= new_y <= 256.0
+                and 0.05 <= new_z <= 0.45
+            ):
+                custom_bed_segs.append((cur_x, cur_y, new_x, new_y))
+
+        is_arc = cmd in ("G2", "G3") and ("I" in params or "J" in params)
+        is_extruding = in_layer and e_delta > 1e-6 and bool(feat_low) and feat_low != "custom"
+        if is_extruding and (moved_xy or is_arc):
             total_extrusion_lines += 1
-            feat_low = feature.lower()
             feature_counts[feature] = feature_counts.get(feature, 0) + 1
             if "support" in feat_low:
                 support_extrusion_lines += 1
 
-            # Record Layer 1 points for per-object brim verification
-            if layer_count == 1 or (in_layer and 0.0 < new_z <= 0.35 and layer_count <= 2):
-                if layer_count == 1:
-                    if cmd in ("G2", "G3") and ("I" in params or "J" in params):
-                        cx = cur_x + params.get("I", 0.0)
-                        cy = cur_y + params.get("J", 0.0)
-                        r = math.hypot(cur_x - cx, cur_y - cy)
-                        a0 = math.atan2(cur_y - cy, cur_x - cx)
-                        a1 = math.atan2(new_y - cy, new_x - cx)
-                        if cmd == "G2":
-                            if a1 >= a0:
-                                a1 -= 2.0 * math.pi
-                        else:
-                            if a1 <= a0:
-                                a1 += 2.0 * math.pi
-                        steps = 8
-                        sample_pts = [
-                            (
-                                cx + r * math.cos(a0 + (a1 - a0) * k / steps),
-                                cy + r * math.sin(a0 + (a1 - a0) * k / steps),
-                            )
-                            for k in range(steps + 1)
-                        ]
+            if layer_count == 1:
+                if cmd in ("G2", "G3") and ("I" in params or "J" in params):
+                    cx = cur_x + params.get("I", 0.0)
+                    cy = cur_y + params.get("J", 0.0)
+                    r = math.hypot(cur_x - cx, cur_y - cy)
+                    a0 = math.atan2(cur_y - cy, cur_x - cx)
+                    a1 = math.atan2(new_y - cy, new_x - cx)
+                    if cmd == "G2":
+                        if a1 >= a0:
+                            a1 -= 2.0 * math.pi
                     else:
-                        sample_pts = [(cur_x, cur_y), (new_x, new_y)]
+                        if a1 <= a0:
+                            a1 += 2.0 * math.pi
+                    steps = 8
+                    sample_pts = [
+                        (
+                            cx + r * math.cos(a0 + (a1 - a0) * k / steps),
+                            cy + r * math.sin(a0 + (a1 - a0) * k / steps),
+                        )
+                        for k in range(steps + 1)
+                    ]
+                    segs_l1 = [
+                        (sample_pts[k][0], sample_pts[k][1], sample_pts[k + 1][0], sample_pts[k + 1][1])
+                        for k in range(steps)
+                    ]
+                else:
+                    sample_pts = [(cur_x, cur_y), (new_x, new_y)]
+                    segs_l1 = [(cur_x, cur_y, new_x, new_y)] if moved_xy else []
 
-                    if feat_low == "brim":
-                        layer1_brim_pts.extend(sample_pts)
-                        if current_obj_id:
-                            layer1_brim_count_by_obj[current_obj_id] = (
-                                layer1_brim_count_by_obj.get(current_obj_id, 0) + 1
-                            )
-                    elif feat_low in ("outer wall", "inner wall") and current_obj_id:
-                        layer1_wall_pts_by_obj.setdefault(current_obj_id, []).extend(sample_pts)
+                layer1_all_pts.extend(sample_pts)
+                layer1_all_segs.extend(segs_l1)
+
+                if feat_low == "brim":
+                    layer1_brim_pts.extend(sample_pts)
+                    if current_obj_id:
+                        layer1_brim_count_by_obj[current_obj_id] = (
+                            layer1_brim_count_by_obj.get(current_obj_id, 0) + 1
+                        )
+                elif feat_low in ("outer wall", "inner wall") and current_obj_id:
+                    layer1_wall_pts_by_obj.setdefault(current_obj_id, []).extend(sample_pts)
 
         cur_x, cur_y, cur_z = new_x, new_y, new_z
 
@@ -359,8 +406,14 @@ def _parse_gcode_config_and_stats(gcode_text: str) -> dict[str, Any]:
         "support_extrusion_lines": support_extrusion_lines,
         "feature_counts": feature_counts,
         "layer1_brim_pts": layer1_brim_pts,
+        "layer1_all_pts": layer1_all_pts,
+        "layer1_all_segs": layer1_all_segs,
         "layer1_wall_pts_by_obj": layer1_wall_pts_by_obj,
         "layer1_brim_count_by_obj": layer1_brim_count_by_obj,
+        "custom_bed_segs": custom_bed_segs,
+        "m106_p2_in_layers": m106_p2_in_layers,
+        "bed_temps_set": bed_temps_set,
+        "cal_bypassed_marker": cal_bypassed_marker,
     }
 
 
@@ -368,7 +421,6 @@ def _min_point_distance(
     pts_a: list[tuple[float, float]],
     pts_b: list[tuple[float, float]],
 ) -> float:
-    """Compute minimum Euclidean distance between two 2D point lists."""
     if not pts_a or not pts_b:
         return float("inf")
     try:
@@ -376,13 +428,17 @@ def _min_point_distance(
 
         a = np.asarray(pts_a, dtype=np.float64)
         b = np.asarray(pts_b, dtype=np.float64)
-        # Subsample symmetrically if extremely dense to keep check fast and bounded
+        pad = 5.0
+        bmin = b.min(axis=0) - pad
+        bmax = b.max(axis=0) + pad
+        a_mask = (a[:, 0] >= bmin[0]) & (a[:, 0] <= bmax[0]) & (a[:, 1] >= bmin[1]) & (a[:, 1] <= bmax[1])
+        a = a[a_mask]
+        if len(a) == 0:
+            return float("inf")
         if len(a) > 2500:
             a = a[:: max(1, len(a) // 2500)]
         if len(b) > 2500:
             b = b[:: max(1, len(b) // 2500)]
-        # Pre-filter B by expanded bbox of A for speed
-        pad = 5.0
         amin = a.min(axis=0) - pad
         amax = a.max(axis=0) + pad
         mask = (b[:, 0] >= amin[0]) & (b[:, 0] <= amax[0]) & (b[:, 1] >= amin[1]) & (b[:, 1] <= amax[1])
@@ -390,35 +446,41 @@ def _min_point_distance(
         if len(b_near) == 0:
             return float("inf")
         best_sq = float("inf")
-        chunk = 256
-        for i in range(0, len(a), chunk):
-            diff = a[i : i + chunk, None, :] - b_near[None, :, :]
+        for i in range(0, len(a), 256):
+            diff = a[i : i + 256, None, :] - b_near[None, :, :]
             d2 = float(np.min(np.sum(diff * diff, axis=2)))
             if d2 < best_sq:
                 best_sq = d2
         return math.sqrt(best_sq)
     except Exception:
         best_sq = float("inf")
-        step_a = max(1, len(pts_a) // 800)
-        step_b = max(1, len(pts_b) // 800)
-        for ax, ay in pts_a[::step_a]:
-            for bx, by in pts_b[::step_b]:
+        for ax, ay in pts_a[:: max(1, len(pts_a) // 800)]:
+            for bx, by in pts_b[:: max(1, len(pts_b) // 800)]:
                 d2 = (ax - bx) ** 2 + (ay - by) ** 2
                 if d2 < best_sq:
                     best_sq = d2
         return math.sqrt(best_sq)
 
 
+def _sample_segs_to_pts(segs: list[tuple[float, float, float, float]], step_mm: float = 1.0) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    for x0, y0, x1, y1 in segs:
+        ln = math.hypot(x1 - x0, y1 - y0)
+        n = max(2, min(64, int(math.ceil(ln / step_mm)) + 1))
+        for k in range(n):
+            u = k / (n - 1)
+            pts.append((x0 + (x1 - x0) * u, y0 + (y1 - y0) * u))
+    return pts
+
+
 def _parse_slice_info(xml_bytes: bytes) -> list[dict[str, Any]]:
-    """Parse `Metadata/slice_info.config` plates, filaments, support flags, and objects."""
     root = ET.fromstring(xml_bytes)
     plates: list[dict[str, Any]] = []
     for plate_el in root.findall("plate"):
-        meta: dict[str, str] = {}
-        for md in plate_el.findall("metadata"):
-            k = md.attrib.get("key")
-            if k is not None:
-                meta[k] = md.attrib.get("value", "")
+        meta = {
+            md.attrib.get("key", ""): md.attrib.get("value", "")
+            for md in plate_el.findall("metadata")
+        }
         objects = [
             {
                 "identify_id": el.attrib.get("identify_id", ""),
@@ -438,17 +500,14 @@ def _parse_slice_info(xml_bytes: bytes) -> list[dict[str, Any]]:
             }
             for el in plate_el.findall("filament")
         ]
-        support_weight = float(meta.get("support_weight", "0") or 0)
         plates.append({
             "index": _parse_int(meta.get("index"), 1) or 1,
             "prediction_sec": float(meta.get("prediction", "0") or 0),
             "weight_g": float(meta.get("weight", "0") or 0),
             "outside": _as_bool(meta.get("outside", "false")),
             "support_used": _as_bool(meta.get("support_used", "false")),
-            "support_material_on_wipe_tower": _as_bool(
-                meta.get("support_material_on_wipe_tower", "false")
-            ),
-            "support_weight_g": support_weight,
+            "support_material_on_wipe_tower": _as_bool(meta.get("support_material_on_wipe_tower", "false")),
+            "support_weight_g": float(meta.get("support_weight", "0") or 0),
             "objects": objects,
             "filaments": filaments,
         })
@@ -461,18 +520,18 @@ def verify_single_3mf(
     allow_supports: bool = False,
     expected_wall_loops: int | None = None,
     expected_flow_ratio: float | None = None,
+    require_pla_eng_plate: bool = False,
     out_gcode_3mf: Path | None = None,
     timeout_sec: int = 600,
     report_base_dir: Path | None = None,
-) -> tuple[dict[str, Any], Path | None]:
-    """Slice and verify a single `.3mf` file headlessly with Bambu Studio CLI.
+) -> tuple[dict[str, Any], dict[str, Any], Path | None]:
+    """Slice and verify a single `.3mf` for Gate 1 (slicer) and Gate 2 (X1C calibration/keepout).
 
-    Returns `(result_dict, saved_gcode_3mf_path_or_None)`.
+    Returns `(gate1_file_result, gate2_file_result, saved_gcode_3mf_or_None)`.
     """
     src = Path(input_3mf).resolve()
     if not src.is_file():
         raise FileNotFoundError(f".3mf file not found: {src}")
-
     if cli_exe is None:
         cli_exe = find_bambu_studio_cli()
 
@@ -480,12 +539,16 @@ def verify_single_3mf(
     exp_walls = expected_wall_loops if expected_wall_loops is not None else input_meta["wall_loops"]
     exp_flow_list = input_meta["filament_flow_ratio"]
 
-    failures: list[str] = []
+    g1_failures: list[str] = []
+    g2_failures: list[str] = []
+    g2_notices: list[str] = []
     warnings: list[str] = []
-    plate_reports: list[dict[str, Any]] = []
+    g1_plates: list[dict[str, Any]] = []
+    g2_plates: list[dict[str, Any]] = []
     saved_path: Path | None = None
 
-    def _run_in_dir(work_dir: Path) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    with tempfile.TemporaryDirectory(prefix="slice_verify_") as td:
+        work_dir = Path(td)
         export_name = f"{src.stem}.gcode.3mf"
         cmd = [
             str(cli_exe),
@@ -498,21 +561,15 @@ def verify_single_3mf(
             str(src),
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec, check=False)
-        return proc, work_dir / "result.json", work_dir / export_name
-
-    with tempfile.TemporaryDirectory(prefix="slice_verify_") as td:
-        work_dir = Path(td)
-        proc, result_json_path, gcode_3mf_path = _run_in_dir(work_dir)
-        stdout_tail = (proc.stdout or "")[-2000:]
-        stderr_tail = (proc.stderr or "")[-2000:]
+        result_json_path = work_dir / "result.json"
+        gcode_3mf_path = work_dir / export_name
 
         if proc.returncode != 0:
-            failures.append(f"Bambu Studio CLI exited with code {proc.returncode}")
+            g1_failures.append(f"Bambu Studio CLI exited with code {proc.returncode}")
 
-        for stream_name, stream_txt in (("stdout", stdout_tail), ("stderr", stderr_tail)):
+        for stream_name, stream_txt in (("stdout", (proc.stdout or "")[-2000:]), ("stderr", (proc.stderr or "")[-2000:])):
             for line in stream_txt.splitlines():
-                low = line.lower()
-                if any(tok in low for tok in _BAD_WARNING_TOKENS):
+                if any(tok in line.lower() for tok in _BAD_WARNING_TOKENS):
                     warnings.append(f"[{stream_name}] {line.strip()}")
 
         result_data: dict[str, Any] = {}
@@ -521,24 +578,22 @@ def verify_single_3mf(
             rc = result_data.get("return_code", -1)
             err_s = str(result_data.get("error_string", ""))
             if rc != 0:
-                failures.append(f"result.json return_code={rc} (error_string={err_s!r})")
+                g1_failures.append(f"result.json return_code={rc} (error_string={err_s!r})")
             if err_s and err_s.lower() not in ("success.", "success"):
-                failures.append(f"result.json error_string={err_s!r}")
+                g1_failures.append(f"result.json error_string={err_s!r}")
         else:
-            failures.append("Missing result.json from Bambu Studio CLI")
+            g1_failures.append("Missing result.json from Bambu Studio CLI")
 
         if not gcode_3mf_path.is_file():
-            failures.append(f"Missing sliced output archive: {gcode_3mf_path.name}")
-            return {
-                "file": _portable_path(src, report_base_dir),
-                "passed": False,
-                "cli_exit_code": proc.returncode,
-                "slicer_return_code": result_data.get("return_code"),
-                "allow_supports": allow_supports,
-                "warnings": warnings,
-                "failures": failures,
-                "plates": [],
-            }, None
+            msg = f"Missing sliced output archive: {gcode_3mf_path.name}"
+            g1_failures.append(msg)
+            g2_failures.append(msg)
+            rel_f = _portable_path(src, report_base_dir)
+            return (
+                {"file": rel_f, "passed": False, "failures": g1_failures, "warnings": warnings, "plates": []},
+                {"file": rel_f, "passed": False, "failures": g2_failures, "notices": [], "plates": []},
+                None,
+            )
 
         if out_gcode_3mf is not None:
             dest = Path(out_gcode_3mf).resolve()
@@ -551,33 +606,27 @@ def verify_single_3mf(
             for idx, p in enumerate(result_data.get("sliced_plates", []) or [])
         }
         if not result_plates_by_id:
-            failures.append("result.json reported zero sliced_plates")
+            g1_failures.append("result.json reported zero sliced_plates")
 
         with zipfile.ZipFile(gcode_3mf_path, "r") as zf:
             znames = set(zf.namelist())
-            si_plates: list[dict[str, Any]] = []
-            if "Metadata/slice_info.config" in znames:
-                si_plates = _parse_slice_info(zf.read("Metadata/slice_info.config"))
-            else:
-                failures.append("Missing Metadata/slice_info.config in sliced .gcode.3mf")
+            si_plates = _parse_slice_info(zf.read("Metadata/slice_info.config")) if "Metadata/slice_info.config" in znames else []
+            if not si_plates:
+                g1_failures.append("Missing Metadata/slice_info.config in sliced .gcode.3mf")
 
-            # Build per-plate identify_id -> object_id lookup from input model_settings.config
             id_to_obj_global: dict[str, dict[str, Any]] = {}
             for _, inst_list in input_meta["plates"].items():
                 for inst in inst_list:
                     oid = inst["object_id"]
                     if inst["identify_id"] and oid in input_meta["objects"]:
                         id_to_obj_global[inst["identify_id"]] = input_meta["objects"][oid]
-
-            # Bambu Studio renumbers duplicate-instance identify_ids (keeping the first
-            # instance ID), so also keep a name -> object metadata map for brim lookup.
-            obj_by_name: dict[str, dict[str, Any]] = {
-                o["name"]: o for o in input_meta["objects"].values() if o.get("name")
-            }
+            obj_by_name = {o["name"]: o for o in input_meta["objects"].values() if o.get("name")}
 
             for sp in si_plates:
                 pidx = sp["index"]
-                p_failures: list[str] = []
+                p_fails: list[str] = []
+                p_g2_fails: list[str] = []
+                p_g2_notices: list[str] = []
                 p_warnings: list[str] = []
                 rp = result_plates_by_id.get(pidx, {})
 
@@ -585,93 +634,101 @@ def verify_single_3mf(
                 if wm:
                     p_warnings.append(wm)
                     warnings.append(f"plate_{pidx}: {wm}")
-                    if any(tok in wm.lower() for tok in _BAD_WARNING_TOKENS):
-                        p_failures.append(f"Slicer warning: {wm}")
-                    else:
-                        p_failures.append(f"Non-empty plate warning_message: {wm}")
-
+                    p_fails.append(f"Slicer warning: {wm}")
                 if sp["outside"]:
-                    p_failures.append("Plate contains out-of-bounds object(s) (outside=true)")
+                    p_fails.append("Plate contains out-of-bounds object(s) (outside=true)")
 
-                # Check feature_type_times for support time
                 ftt = rp.get("feature_type_times", {}) or {}
-                sup_time = float(ftt.get("Support", 0.0) or 0.0) + float(
-                    ftt.get("Support interface", 0.0) or 0.0
-                )
+                sup_time = float(ftt.get("Support", 0.0) or 0.0) + float(ftt.get("Support interface", 0.0) or 0.0)
 
-                # Parse plate G-code
                 gc_name = f"Metadata/plate_{pidx}.gcode"
                 if gc_name not in znames:
-                    p_failures.append(f"Missing {gc_name} inside sliced .gcode.3mf")
-                    gc_stats = {
-                        "layer_count": 0,
-                        "config": {},
-                        "total_extrusion_lines": 0,
-                        "support_extrusion_lines": 0,
-                        "feature_counts": {},
-                        "layer1_brim_pts": [],
-                        "layer1_wall_pts_by_obj": {},
-                        "layer1_brim_count_by_obj": {},
-                    }
-                else:
-                    gc_text = zf.read(gc_name).decode("utf-8", errors="replace")
-                    gc_stats = _parse_gcode_config_and_stats(gc_text)
+                    p_fails.append(f"Missing {gc_name} inside sliced .gcode.3mf")
+                    continue
+                gc_stats = _parse_gcode_config_and_stats(zf.read(gc_name).decode("utf-8", errors="replace"))
 
                 if gc_stats["layer_count"] < 1:
-                    p_failures.append("Plate produced 0 sliced layers")
+                    p_fails.append("Plate produced 0 sliced layers")
                 if gc_stats["total_extrusion_lines"] < 1:
-                    p_failures.append("Plate produced 0 extrusion moves")
+                    p_fails.append("Plate produced 0 extrusion moves")
 
-                # Support check
+                # Support assertion
                 sup_lines = int(gc_stats["support_extrusion_lines"])
                 sup_weight = float(sp["support_weight_g"])
                 sup_used = bool(sp["support_used"])
                 sup_fil = any(f["used_for_support"] for f in sp["filaments"])
-                sup_detected = sup_lines > 0 or sup_weight > 0.0 or sup_used or sup_fil or sup_time > 0.0
-                if sup_detected and not allow_supports:
-                    p_failures.append(
-                        f"Unexpected support detected (support_used={sup_used}, "
-                        f"support_weight_g={sup_weight}, support_extrusion_lines={sup_lines}, "
-                        f"support_time_s={sup_time:.2f}, filament_used_for_support={sup_fil})"
+                if (sup_lines > 0 or sup_weight > 0.0 or sup_used or sup_fil or sup_time > 0.0) and not allow_supports:
+                    p_fails.append(
+                        f"Unexpected support detected (support_used={sup_used}, support_weight_g={sup_weight}, "
+                        f"support_extrusion_lines={sup_lines}, support_time_s={sup_time:.2f})"
                     )
 
-                # Override survival checks
+                # Override survival: wall_loops, flow_ratio, Aux fan 0%, bed temp 55 C on PLA Engineering Plate
                 gc_cfg = gc_stats["config"]
-                sliced_walls = _parse_int(gc_cfg.get("wall_loops"))
-                if sliced_walls is None:
-                    sliced_walls = _parse_int(result_data.get("wall_loops"))
+                sliced_walls = _parse_int(gc_cfg.get("wall_loops")) or _parse_int(result_data.get("wall_loops"))
                 walls_ok = True
-                if exp_walls is not None and exp_walls > 0:
-                    if sliced_walls != exp_walls:
-                        walls_ok = False
-                        p_failures.append(
-                            f"wall_loops override did not survive: expected {exp_walls}, got {sliced_walls}"
-                        )
+                if exp_walls is not None and exp_walls > 0 and sliced_walls != exp_walls:
+                    walls_ok = False
+                    p_fails.append(f"wall_loops override did not survive: expected {exp_walls}, got {sliced_walls}")
 
                 sliced_flows = _parse_float_list(gc_cfg.get("filament_flow_ratio"))
-                flow_ok = True
                 ftypes = input_meta["filament_types"]
+                flow_ok = True
                 if expected_flow_ratio is not None:
                     for idx, val in enumerate(sliced_flows):
                         if idx < len(ftypes) and ftypes[idx] == "TPU":
                             continue
                         if abs(val - expected_flow_ratio) > 0.005:
                             flow_ok = False
-                            p_failures.append(
-                                f"filament_flow_ratio[{idx}] expected {expected_flow_ratio:.2f}, got {val:.3f}"
-                            )
+                            p_fails.append(f"filament_flow_ratio[{idx}] expected {expected_flow_ratio:.2f}, got {val:.3f}")
                 elif exp_flow_list and sliced_flows:
                     for idx in range(min(len(exp_flow_list), len(sliced_flows))):
                         if idx < len(ftypes) and ftypes[idx] == "TPU":
                             continue
                         if abs(sliced_flows[idx] - exp_flow_list[idx]) > 0.005:
                             flow_ok = False
-                            p_failures.append(
+                            p_fails.append(
                                 f"filament_flow_ratio[{idx}] override did not survive: "
                                 f"expected {exp_flow_list[idx]:.2f}, got {sliced_flows[idx]:.3f}"
                             )
 
-                # Per-object brim presence/absence verification on Layer 1
+                # Aux fan 0% check on active PLA Engineering Plate (or when input requested auxiliary_fan=0)
+                has_pla = any(f["type"].upper() == "PLA" for f in sp["filaments"])
+                aux_check_active = require_pla_eng_plate or (
+                    has_pla and (
+                        input_meta["auxiliary_fan"] == "0"
+                        or (input_meta["additional_cooling_fan_speed"] and all(v == 0.0 for v in input_meta["additional_cooling_fan_speed"]))
+                    )
+                )
+                nonzero_p2 = [v for v in gc_stats["m106_p2_in_layers"] if v > 0.0]
+                aux_fan_ok = True
+                if aux_check_active:
+                    if gc_cfg.get("auxiliary_fan", "0") != "0":
+                        aux_fan_ok = False
+                        p_fails.append(f"auxiliary_fan override did not survive: got {gc_cfg.get('auxiliary_fan')!r}")
+                    if nonzero_p2:
+                        aux_fan_ok = False
+                        p_fails.append(f"Non-zero Aux fan M106 P2 commands during printing layers: {sorted(set(nonzero_p2))}")
+
+                # Bed temp 55 C check for PLA Engineering Plate
+                bed_check_active = require_pla_eng_plate or (
+                    has_pla and input_meta["curr_bed_type"] == "Engineering Plate"
+                )
+                bed_temp_ok = True
+                if bed_check_active:
+                    sliced_bed_type = gc_cfg.get("curr_bed_type", "")
+                    if sliced_bed_type != "Engineering Plate":
+                        bed_temp_ok = False
+                        p_fails.append(f"curr_bed_type expected 'Engineering Plate', got {sliced_bed_type!r}")
+                    eng_temps = _parse_float_list(gc_cfg.get("eng_plate_temp"))
+                    if not eng_temps or abs(eng_temps[0] - 55.0) > 1.0:
+                        bed_temp_ok = False
+                        p_fails.append(f"eng_plate_temp expected 55 C, got {eng_temps}")
+                    if not any(abs(t - 55.0) <= 1.0 for t in gc_stats["bed_temps_set"]):
+                        bed_temp_ok = False
+                        p_fails.append(f"Expected M140/M190 S55 in G-code, saw {gc_stats['bed_temps_set']}")
+
+                # Per-object brim presence/absence (supports `no_brim`, `outer_only`, `brim_ears`, etc.)
                 brim_checks: list[dict[str, Any]] = []
                 l1_brim_pts = gc_stats["layer1_brim_pts"]
                 l1_walls_by_id = gc_stats["layer1_wall_pts_by_obj"]
@@ -702,18 +759,17 @@ def verify_single_3mf(
                             b_ok = False
                             reason = f"brim approaches no_brim object at {min_brim_dist:.3f} mm (<= 0.35 mm)"
                     else:
-                        if wall_pts:
+                        if direct_brim_moves > 0:
+                            b_ok = True
+                        elif wall_pts:
                             if not l1_brim_pts:
                                 b_ok = False
                                 reason = f"expected brim ({eff_brim}) but plate has zero Brim extrusions"
                             elif not (math.isfinite(min_brim_dist) and min_brim_dist <= 1.50):
                                 b_ok = False
-                                reason = (
-                                    f"expected brim ({eff_brim}) near object, "
-                                    f"nearest brim is {min_brim_dist:.3f} mm (> 1.50 mm)"
-                                )
+                                reason = f"expected brim ({eff_brim}) near object, nearest brim is {min_brim_dist:.3f} mm (> 1.50 mm)"
                     if not b_ok:
-                        p_failures.append(f"Brim check failed for {oname} (id={iid}): {reason}")
+                        p_fails.append(f"Brim check failed for {oname} (id={iid}): {reason}")
 
                     brim_checks.append({
                         "identify_id": iid,
@@ -725,12 +781,57 @@ def verify_single_3mf(
                         "note": reason or "OK",
                     })
 
-                p_passed = not p_failures
-                failures.extend(f"plate_{pidx}: {msg}" for msg in p_failures)
+                # ---------------------------------------------------------------
+                # Gate 2: X1C Cutter Keepout & Front Calibration/Purge Check
+                # ---------------------------------------------------------------
+                l1_pts = gc_stats["layer1_all_pts"]
+                custom_segs = gc_stats["custom_bed_segs"]
+                bypassed = bool(input_meta["calibration_bypassed"] or gc_stats["cal_bypassed_marker"])
+                min_l1_y = min((pt[1] for pt in l1_pts), default=float("inf"))
 
-                plate_reports.append({
+                cx0, cx1, cy0, cy1 = X1C_CUTTER_KEEPOUT
+                cutter_hits = [pt for pt in l1_pts if cx0 <= pt[0] <= cx1 and cy0 <= pt[1] <= cy1]
+                if cutter_hits:
+                    p_g2_fails.append(
+                        f"{len(cutter_hits)} Layer-1 extrusion point(s) inside X1C cutter keepout "
+                        f"X:{cx0}..{cx1}, Y:{cy0}..{cy1} mm"
+                    )
+
+                cal_min_clr = float("inf")
+                if custom_segs and l1_pts:
+                    custom_pts = _sample_segs_to_pts(custom_segs, step_mm=1.0)
+                    cal_min_clr = _min_point_distance(custom_pts, l1_pts)
+
+                if bypassed:
+                    if custom_segs:
+                        p_g2_fails.append(
+                            f"Calibration bypass marker set, but {len(custom_segs)} bed-surface "
+                            "Custom extrusion segment(s) remain in G-code"
+                        )
+                    notice = (
+                        f"NOTICE (plate_{pidx}): Oversized part auto-bypassed X1C front calibration & purge lines "
+                        f"(min Layer-1 Y={min_l1_y:.2f} mm). UNCHECK 'Flow Dynamics Calibration' when sending to X1C."
+                    )
+                    p_g2_notices.append(notice)
+                    g2_notices.append(notice)
+                else:
+                    if custom_segs and math.isfinite(cal_min_clr) and cal_min_clr < X1C_CALIBRATION_MIN_CLR_MM:
+                        p_g2_fails.append(
+                            f"Layer-1 extrusion comes within {cal_min_clr:.2f} mm of X1C Custom calibration/purge "
+                            f"lines (< {X1C_CALIBRATION_MIN_CLR_MM:.1f} mm required)"
+                        )
+                    if math.isfinite(min_l1_y) and min_l1_y < X1C_FRONT_SAFE_Y_MIN and custom_segs:
+                        p_g2_fails.append(
+                            f"Layer-1 YMin={min_l1_y:.2f} mm intrudes into front calibration margin "
+                            f"(Y < {X1C_FRONT_SAFE_Y_MIN:.1f} mm) with active Custom calibration lines"
+                        )
+
+                g1_failures.extend(f"plate_{pidx}: {msg}" for msg in p_fails)
+                g2_failures.extend(f"plate_{pidx}: {msg}" for msg in p_g2_fails)
+
+                g1_plates.append({
                     "plate_index": pidx,
-                    "passed": p_passed,
+                    "passed": not p_fails,
                     "layer_count": gc_stats["layer_count"],
                     "weight_g": round(float(sp["weight_g"]), 2),
                     "prediction_sec": round(float(sp["prediction_sec"]), 1),
@@ -750,30 +851,54 @@ def verify_single_3mf(
                         "expected_flow_ratio": expected_flow_ratio if expected_flow_ratio is not None else exp_flow_list,
                         "sliced_flow_ratio": sliced_flows,
                         "flow_ratio_ok": flow_ok,
+                        "curr_bed_type": gc_cfg.get("curr_bed_type", ""),
+                        "bed_temp_55c_ok": bed_temp_ok,
+                        "aux_fan_off_ok": aux_fan_ok,
+                        "nonzero_m106_p2_in_layers": sorted(set(nonzero_p2)),
                         "sparse_infill_density": gc_cfg.get("sparse_infill_density", ""),
                         "global_brim_type": gc_cfg.get("brim_type", ""),
                         "global_brim_width": gc_cfg.get("brim_width", ""),
                     },
                     "brim_checks": brim_checks,
-                    "failures": p_failures,
+                    "failures": p_fails,
+                })
+                g2_plates.append({
+                    "plate_index": pidx,
+                    "passed": not p_g2_fails,
+                    "calibration_bypassed": bypassed,
+                    "custom_bed_segments": len(custom_segs),
+                    "min_layer1_y_mm": round(min_l1_y, 3) if math.isfinite(min_l1_y) else None,
+                    "cutter_keepout_hits": len(cutter_hits),
+                    "min_calibration_clearance_mm": round(cal_min_clr, 3) if math.isfinite(cal_min_clr) else None,
+                    "notices": p_g2_notices,
+                    "failures": p_g2_fails,
                 })
 
-    all_passed = not failures and bool(plate_reports)
-    summary: dict[str, Any] = {
-        "file": _portable_path(src, report_base_dir),
-        "gcode_3mf": _portable_path(saved_path, report_base_dir) if saved_path else None,
-        "passed": all_passed,
+    rel_f = _portable_path(src, report_base_dir)
+    rel_g3 = _portable_path(saved_path, report_base_dir) if saved_path else None
+    g1_res = {
+        "file": rel_f,
+        "gcode_3mf": rel_g3,
+        "passed": not g1_failures and bool(g1_plates),
         "cli_exit_code": proc.returncode,
         "slicer_return_code": result_data.get("return_code"),
         "allow_supports": allow_supports,
-        "plate_count": len(plate_reports),
-        "total_weight_g": round(sum(p["weight_g"] for p in plate_reports), 2),
-        "total_prediction_min": round(sum(p["prediction_min"] for p in plate_reports), 1),
+        "plate_count": len(g1_plates),
+        "total_weight_g": round(sum(p["weight_g"] for p in g1_plates), 2),
+        "total_prediction_min": round(sum(p["prediction_min"] for p in g1_plates), 1),
         "warnings": warnings,
-        "failures": failures,
-        "plates": plate_reports,
+        "failures": g1_failures,
+        "plates": g1_plates,
     }
-    return summary, saved_path
+    g2_res = {
+        "file": rel_f,
+        "passed": not g2_failures and bool(g2_plates),
+        "calibration_bypassed": any(p["calibration_bypassed"] for p in g2_plates),
+        "notices": g2_notices,
+        "failures": g2_failures,
+        "plates": g2_plates,
+    }
+    return g1_res, g2_res, saved_path
 
 
 def verify_3mf_slicing(
@@ -781,14 +906,22 @@ def verify_3mf_slicing(
     allow_supports: bool = False,
     expected_wall_loops: int | None = None,
     expected_flow_ratio: float | None = None,
+    require_pla_eng_plate: bool = False,
     out_gcode_dir: Path | str | None = None,
     report_base_dir: Path | None = None,
 ) -> tuple[dict[str, Any], list[Path]]:
-    """Verify one or more `.3mf` files via Bambu Studio CLI."""
+    """Verify one or more `.3mf` files for Gate 1 (slicer) and Gate 2 (X1C calibration/keepout).
+
+    Attaches Gate 2 results inside `gate_report["calibration_gate"]` for clean single-call
+    integration with `verify_enclosure.py`.
+    """
     cli_exe = find_bambu_studio_cli()
-    results: list[dict[str, Any]] = []
+    g1_files: list[dict[str, Any]] = []
+    g2_files: list[dict[str, Any]] = []
     saved_paths: list[Path] = []
-    all_failures: list[str] = []
+    g1_failures: list[str] = []
+    g2_failures: list[str] = []
+    all_notices: list[str] = []
 
     gcode_dir = Path(out_gcode_dir).resolve() if out_gcode_dir else None
     if gcode_dir is not None:
@@ -797,65 +930,62 @@ def verify_3mf_slicing(
     for raw in paths_3mf:
         p = Path(raw).resolve()
         dest = (gcode_dir / f"{p.stem}.gcode.3mf") if gcode_dir is not None else None
-        res, saved = verify_single_3mf(
+        g1_r, g2_r, saved = verify_single_3mf(
             p,
             cli_exe=cli_exe,
             allow_supports=allow_supports,
             expected_wall_loops=expected_wall_loops,
             expected_flow_ratio=expected_flow_ratio,
+            require_pla_eng_plate=require_pla_eng_plate,
             out_gcode_3mf=dest,
             report_base_dir=report_base_dir,
         )
-        results.append(res)
+        g1_files.append(g1_r)
+        g2_files.append(g2_r)
         if saved is not None:
             saved_paths.append(saved)
-        if not res["passed"]:
-            all_failures.extend(f"{res['file']}: {f}" for f in res["failures"])
+        if not g1_r["passed"]:
+            g1_failures.extend(f"{g1_r['file']}: {f}" for f in g1_r["failures"])
+        if not g2_r["passed"]:
+            g2_failures.extend(f"{g2_r['file']}: {f}" for f in g2_r["failures"])
+        all_notices.extend(g2_r.get("notices", []))
 
+    calibration_gate = {
+        "gate": "gate2_x1c_calibration",
+        "passed": not g2_failures and bool(g2_files),
+        "files_checked": len(g2_files),
+        "notices": all_notices,
+        "failures": g2_failures,
+        "files": g2_files,
+    }
     gate_report = {
         "gate": "gate1_bambu_slicer",
         "slicer_binary": cli_exe.name,
-        "passed": not all_failures and bool(results),
-        "files_checked": len(results),
-        "failures": all_failures,
-        "files": results,
+        "passed": not g1_failures and bool(g1_files),
+        "files_checked": len(g1_files),
+        "failures": g1_failures,
+        "files": g1_files,
+        "calibration_gate": calibration_gate,
     }
     return gate_report, saved_paths
 
 
-def _merge_into_report(merge_path: Path, key: str, payload: dict[str, Any]) -> None:
-    if merge_path.is_file():
-        report = json.loads(merge_path.read_text(encoding="utf-8"))
-    else:
-        report = {"passed": True}
-    report[key] = payload
-    if not payload.get("passed", False):
-        report["passed"] = False
-    merge_path.parent.mkdir(parents=True, exist_ok=True)
-    merge_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Gate 1: Headless Bambu Studio CLI slicer verification for .3mf files."
+        description="Gate 1 (Slicer) & Gate 2 (X1C Calibration/Keepout) verification for .3mf files."
     )
     parser.add_argument("--input", nargs="+", required=True, help="One or more input .3mf files.")
-    parser.add_argument(
-        "--allow-supports",
-        action="store_true",
-        help="Allow support extrusions (default: assert zero supports).",
-    )
+    parser.add_argument("--allow-supports", action="store_true", help="Allow support extrusions.")
     parser.add_argument("--expected-wall-loops", type=int, help="Override expected wall_loops count.")
     parser.add_argument("--expected-flow-ratio", type=float, help="Override expected filament_flow_ratio.")
     parser.add_argument(
-        "--out-gcode-dir",
-        help="Optional directory to retain sliced .gcode.3mf archives for Gate 3 inspection.",
+        "--require-pla-eng-plate",
+        action="store_true",
+        help="Enforce PLA Engineering Plate 55 C and Aux fan 0% assertions.",
     )
+    parser.add_argument("--out-gcode-dir", help="Optional directory to keep sliced .gcode.3mf archives.")
     parser.add_argument("--output", help="Optional JSON output report path.")
-    parser.add_argument(
-        "--merge-report",
-        help="Optional existing verification_report.json to merge `slicer_gate` results into.",
-    )
+    parser.add_argument("--merge-report", help="Optional verification_report.json to merge results into.")
     args = parser.parse_args(argv)
 
     base_dir = Path(args.output).resolve().parent if args.output else (
@@ -868,12 +998,16 @@ def main(argv: list[str] | None = None) -> int:
             allow_supports=args.allow_supports,
             expected_wall_loops=args.expected_wall_loops,
             expected_flow_ratio=args.expected_flow_ratio,
+            require_pla_eng_plate=args.require_pla_eng_plate,
             out_gcode_dir=args.out_gcode_dir,
             report_base_dir=base_dir,
         )
     except Exception as exc:
-        print(f"ERROR (Gate 1): {exc}", file=sys.stderr)
+        print(f"ERROR (Gate 1/2): {exc}", file=sys.stderr)
         return 1
+
+    cal_gate = gate_report["calibration_gate"]
+    both_passed = gate_report["passed"] and cal_gate["passed"]
 
     if args.output:
         out_p = Path(args.output)
@@ -881,23 +1015,35 @@ def main(argv: list[str] | None = None) -> int:
         out_p.write_text(json.dumps(gate_report, indent=2), encoding="utf-8")
 
     if args.merge_report:
-        _merge_into_report(Path(args.merge_report), "slicer_gate", gate_report)
+        mp = Path(args.merge_report)
+        merged = json.loads(mp.read_text(encoding="utf-8")) if mp.is_file() else {"passed": True}
+        merged["slicer_gate"] = gate_report
+        merged["calibration_gate"] = cal_gate
+        if cal_gate["notices"]:
+            merged.setdefault("notices", []).extend(cal_gate["notices"])
+        if not both_passed:
+            merged["passed"] = False
+        mp.parent.mkdir(parents=True, exist_ok=True)
+        mp.write_text(json.dumps(merged, indent=2), encoding="utf-8")
 
-    status = "PASSED" if gate_report["passed"] else "FAILED"
     print(
-        f"Gate 1 Slicer Verification {status}: "
-        f"{gate_report['files_checked']} file(s), {len(gate_report['failures'])} failure(s)."
+        f"Gate 1 Slicer: {'PASSED' if gate_report['passed'] else 'FAILED'} "
+        f"({len(gate_report['failures'])} failure(s)) | "
+        f"Gate 2 X1C Calibration: {'PASSED' if cal_gate['passed'] else 'FAILED'} "
+        f"({len(cal_gate['failures'])} failure(s))."
     )
+    for notice in cal_gate["notices"]:
+        print(f"  {notice}")
     for f in gate_report["files"]:
         for p in f["plates"]:
             print(
                 f"  - {f['file']} plate_{p['plate_index']}: "
                 f"{'PASS' if p['passed'] else 'FAIL'} | {p['layer_count']} layers | "
                 f"{p['weight_g']} g | {p['prediction_min']} min | "
-                f"supports={p['support_extrusion_lines']} lines / {p['support_weight_g']} g | "
-                f"walls={p['overrides']['sliced_wall_loops']}"
+                f"supports={p['support_extrusion_lines']} | walls={p['overrides']['sliced_wall_loops']} | "
+                f"aux_ok={p['overrides']['aux_fan_off_ok']} | bed55_ok={p['overrides']['bed_temp_55c_ok']}"
             )
-    return 0 if gate_report["passed"] else 1
+    return 0 if both_passed else 1
 
 
 if __name__ == "__main__":
