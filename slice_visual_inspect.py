@@ -544,10 +544,10 @@ def _check_floating_islands(
     # For plates with mixed per-object layer heights (e.g. 0.20 mm handle + 0.12 mm blades),
     # gather support from all prior layers within 0.30 mm of the current layer Z.
     for k in range(1, len(layers)):
-        cur_z = float(layers[k].get("z_mm") or 0.0)
+        cur_z = float(layers[k].get("z") or 0.0)
         prev_chunks: list[np.ndarray] = []
         for j in range(k - 1, -1, -1):
-            pz = float(layers[j].get("z_mm") or 0.0)
+            pz = float(layers[j].get("z") or 0.0)
             if j < k - 1 and (cur_z <= 0.0 or pz <= 0.0 or (cur_z - pz) > 0.30):
                 break
             chunk = _all_layer_segs(layers[j], exclude=("brim", "skirt", "custom"))
