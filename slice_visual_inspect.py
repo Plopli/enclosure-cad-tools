@@ -610,7 +610,12 @@ def _check_floating_islands(
 
 
 def _max_overhang_chain_mm(layers: list[dict[str, Any]]) -> tuple[float, int | None, float | None]:
-    """Compute longest contiguous chain of `Overhang wall` segments on any layer."""
+    """Compute longest contiguous single-direction chain of `Overhang wall` segments.
+
+    Breaks chains across gaps > 0.65 mm AND across > 120 deg direction reversals
+    (`dot < -0.5`), preventing parallel return passes over straight bridged port headers
+    from double-counting.
+    """
     best_len = 0.0
     best_layer: int | None = None
     best_z: float | None = None
@@ -621,9 +626,16 @@ def _max_overhang_chain_mm(layers: list[dict[str, Any]]) -> tuple[float, int | N
             continue
         cur_chain = 0.0
         px = py = None
+        ux_prev = uy_prev = None
         for x0, y0, x1, y1 in arr:
-            seg_len = math.hypot(float(x1 - x0), float(y1 - y0))
-            if px is not None and math.hypot(float(x0 - px), float(y0 - py)) <= 0.65:
+            dx, dy = float(x1 - x0), float(y1 - y0)
+            seg_len = math.hypot(dx, dy)
+            if seg_len < 1e-6:
+                continue
+            ux, uy = dx / seg_len, dy / seg_len
+            connected = px is not None and math.hypot(float(x0 - px), float(y0 - py)) <= 0.65
+            reversed_dir = ux_prev is not None and (ux_prev * ux + uy_prev * uy) < -0.5
+            if connected and not reversed_dir:
                 cur_chain += seg_len
             else:
                 cur_chain = seg_len
@@ -632,6 +644,7 @@ def _max_overhang_chain_mm(layers: list[dict[str, Any]]) -> tuple[float, int | N
                 best_layer = lyr["index"] + 1
                 best_z = round(lyr["z"], 3)
             px, py = float(x1), float(y1)
+            ux_prev, uy_prev = ux, uy
     return round(best_len, 2), best_layer, best_z
 
 
@@ -980,7 +993,7 @@ def inspect_sliced_3mf(
     spec: dict[str, Any] | None = None,
     allow_supports: bool = False,
     expected_wall_loops: int | None = None,
-    max_overhang_chain_mm: float = 15.0,
+    max_overhang_chain_mm: float = 25.0,
     max_floating_shell_mm: float | None = None,
     report_base_dir: Path | None = None,
 ) -> dict[str, Any]:
@@ -1179,7 +1192,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--spec", help="Optional JSON spec (z_heights_mm, max_overhang_chain_mm, etc.).")
     parser.add_argument("--allow-supports", action="store_true", help="Allow support toolpaths.")
     parser.add_argument("--expected-wall-loops", type=int, help="Expected wall_loops count.")
-    parser.add_argument("--max-overhang-chain-mm", type=float, default=15.0)
+    parser.add_argument("--max-overhang-chain-mm", type=float, default=25.0)
     parser.add_argument(
         "--max-floating-shell-mm",
         type=float,

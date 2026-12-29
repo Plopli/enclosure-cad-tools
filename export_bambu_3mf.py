@@ -862,7 +862,7 @@ def patch_3mf_pla_engineering_plate(
                     )
                     if corners:
                         coords_s = " ".join(
-                            f"{cx:.6f} {cy:.6f} {cz:.6f} {cr:.6f}" for cx, cy, cz, cr in corners
+                            f"{cx:.6f} {cy:.6f} {cz:.6f} {cr:.6f} 0" for cx, cy, cz, cr in corners
                         )
                         brim_ear_lines.append(f"object_id={seq_idx}|{coords_s}")
                         brim_ears_objects.append(name)
