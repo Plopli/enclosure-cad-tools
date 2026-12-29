@@ -765,7 +765,7 @@ def _render_layer1_bed(
             continue
         arr = np.asarray(wpts, dtype=np.float64)
         cx, cy = float(arr[:, 0].mean()), float(arr[:, 1].mean())
-        ometa = meta["inst_to_obj"].get(iid) or meta["obj_by_name"].get(oname)
+        ometa = meta["obj_by_name"].get(oname) or meta["inst_to_obj"].get(iid)
         eff_brim = (ometa["brim_type"] if ometa else None) or meta["global_brim"]
         if eff_brim == "no_brim":
             tag, col = "NO_BRIM", "#7ee787"
@@ -1106,7 +1106,7 @@ def inspect_sliced_3mf(
                     continue
                 iid = sobj["identify_id"]
                 oname = sobj["name"]
-                ometa = meta["inst_to_obj"].get(iid) or meta["obj_by_name"].get(oname)
+                ometa = meta["obj_by_name"].get(oname) or meta["inst_to_obj"].get(iid)
                 eff_brim = (ometa["brim_type"] if ometa else None) or meta["global_brim"]
                 if eff_brim != "no_brim":
                     continue
