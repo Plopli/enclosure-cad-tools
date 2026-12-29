@@ -545,11 +545,14 @@ def detect_sharp_bottom_corners(
             nearest = min(hull, key=lambda p: (p[0] - tx) ** 2 + (p[1] - ty) ** 2)
             sharp.append(nearest)
 
-    # Deduplicate points closer than min_corner_spacing_mm
+    # Deduplicate points closer than min_corner_spacing_mm.
+    # Subtract 0.05 mm from zmin because Bambu Studio 2.9 loads brim_ear_points.txt
+    # as float32 (Vec3f) and adds double instance transform tz, silently dropping
+    # ear points where float32(zmin) + double(tz) rounds slightly above 0.0.
     dedup: list[tuple[float, float, float, float]] = []
     for px, py in sharp:
         if all(math.hypot(px - q[0], py - q[1]) >= min_corner_spacing_mm for q in dedup):
-            dedup.append((px, py, zmin, float(ear_radius_mm)))
+            dedup.append((px, py, zmin - 0.05, float(ear_radius_mm)))
     return dedup
 
 
