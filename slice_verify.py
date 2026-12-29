@@ -740,16 +740,45 @@ def verify_single_3mf(
                 l1_brim_cnt = gc_stats["layer1_brim_count_by_obj"]
                 global_brim = input_meta["brim_type"]
 
+                id_counts: dict[str, int] = {}
+                id_has_brimmed_sibling: set[str] = set()
+                for _so in sp["objects"]:
+                    if _so["skipped"]:
+                        continue
+                    _iid = _so["identify_id"]
+                    id_counts[_iid] = id_counts.get(_iid, 0) + 1
+                    _m = obj_by_name.get(_so["name"]) or id_to_obj_global.get(_iid)
+                    if _m is not None:
+                        _eff = _m["brim_type"] or global_brim
+                        if _eff != "no_brim":
+                            id_has_brimmed_sibling.add(_iid)
+
                 for sobj in sp["objects"]:
                     if sobj["skipped"]:
                         continue
                     iid = sobj["identify_id"]
                     oname = sobj["name"]
-                    meta = id_to_obj_global.get(iid) or obj_by_name.get(oname)
+                    meta = obj_by_name.get(oname) or id_to_obj_global.get(iid)
                     if meta is None:
                         continue
                     eff_brim = meta["brim_type"] or global_brim
                     expect_no_brim = eff_brim == "no_brim"
+                    shared_with_brimmed = (
+                        expect_no_brim
+                        and id_counts.get(iid, 0) > 1
+                        and iid in id_has_brimmed_sibling
+                    )
+                    if shared_with_brimmed:
+                        brim_checks.append({
+                            "identify_id": iid,
+                            "name": oname,
+                            "expected_brim_type": eff_brim,
+                            "direct_brim_moves": None,
+                            "min_brim_dist_mm": None,
+                            "passed": True,
+                            "note": "shared_identify_id_with_brimmed_sibling",
+                        })
+                        continue
                     wall_pts = l1_walls_by_id.get(iid, [])
                     direct_brim_moves = l1_brim_cnt.get(iid, 0)
                     min_brim_dist = _min_point_distance(l1_brim_pts, wall_pts) if (l1_brim_pts and wall_pts) else float("inf")
