@@ -1219,8 +1219,8 @@ def main(argv: list[str] | None = None) -> int:
         mp = Path(args.merge_report)
         merged = json.loads(mp.read_text(encoding="utf-8")) if mp.is_file() else {"passed": True}
         merged["slice_visual_gate"] = report
-        if not report["passed"]:
-            merged["passed"] = False
+        from slice_verify import _recompute_overall_passed
+        merged["passed"] = _recompute_overall_passed(merged)
         mp.parent.mkdir(parents=True, exist_ok=True)
         mp.write_text(json.dumps(merged, indent=2), encoding="utf-8")
 

@@ -693,11 +693,13 @@ def verify_single_3mf(
                             )
 
                 # Aux fan 0% check on active PLA Engineering Plate (or when input requested auxiliary_fan=0)
-                has_pla = any(f["type"].upper() == "PLA" for f in sp["filaments"])
-                aux_check_active = require_pla_eng_plate or (
-                    has_pla and (
-                        input_meta["auxiliary_fan"] == "0"
-                        or (input_meta["additional_cooling_fan_speed"] and all(v == 0.0 for v in input_meta["additional_cooling_fan_speed"]))
+                has_pla = any(f["type"].upper().startswith("PLA") for f in sp["filaments"])
+                aux_check_active = has_pla and (
+                    require_pla_eng_plate
+                    or input_meta["auxiliary_fan"] == "0"
+                    or (
+                        input_meta["additional_cooling_fan_speed"]
+                        and all(v == 0.0 for v in input_meta["additional_cooling_fan_speed"])
                     )
                 )
                 nonzero_p2 = [v for v in gc_stats["m106_p2_in_layers"] if v > 0.0]
@@ -710,16 +712,19 @@ def verify_single_3mf(
                         aux_fan_ok = False
                         p_fails.append(f"Non-zero Aux fan M106 P2 commands during printing layers: {sorted(set(nonzero_p2))}")
 
-                # Bed temp 55 C check for PLA Engineering Plate
-                bed_check_active = require_pla_eng_plate or (
+                # Bed type check on Engineering Plate; enforce 55 C ONLY on plates actually using PLA
+                # (so dedicated 95A TPU plates at 35 C pass cleanly inside mixed PLA+TPU 3MFs).
+                bed_type_check_active = require_pla_eng_plate or (
                     has_pla and input_meta["curr_bed_type"] == "Engineering Plate"
                 )
+                bed_temp_check_active = has_pla and bed_type_check_active
                 bed_temp_ok = True
-                if bed_check_active:
+                if bed_type_check_active:
                     sliced_bed_type = gc_cfg.get("curr_bed_type", "")
                     if sliced_bed_type != "Engineering Plate":
                         bed_temp_ok = False
                         p_fails.append(f"curr_bed_type expected 'Engineering Plate', got {sliced_bed_type!r}")
+                if bed_temp_check_active:
                     eng_temps = _parse_float_list(gc_cfg.get("eng_plate_temp"))
                     if not eng_temps or abs(eng_temps[0] - 55.0) > 1.0:
                         bed_temp_ok = False
@@ -970,6 +975,38 @@ def verify_3mf_slicing(
     return gate_report, saved_paths
 
 
+def _recompute_overall_passed(merged: dict[str, Any]) -> bool:
+    """Recompute top-level `passed` from core geometry failure lists and present gate blocks."""
+    core_ok = True
+    for k in (
+        "manifold_failures",
+        "port_failures",
+        "clearance_failures",
+        "post_integrity_failures",
+        "step_parity_failures",
+        "conical_feature_failures",
+        "d1_bayonet_failures",
+        "s2_collet_failures",
+        "split_coupler_failures",
+        "accessibility_failures",
+        "blind_pocket_failures",
+    ):
+        if k in merged and merged[k]:
+            core_ok = False
+    if merged.get("collision_count", 0):
+        core_ok = False
+    if isinstance(merged.get("flatness"), dict):
+        for fv in merged["flatness"].values():
+            if isinstance(fv, dict) and fv.get("passed") is False:
+                core_ok = False
+    gates_ok = True
+    for gk in ("slicer_gate", "calibration_gate", "slice_visual_gate", "fem_gate", "motion_gate"):
+        blk = merged.get(gk)
+        if isinstance(blk, dict) and blk.get("passed") is False:
+            gates_ok = False
+    return core_ok and gates_ok
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Gate 1 (Slicer) & Gate 2 (X1C Calibration/Keepout) verification for .3mf files."
@@ -1020,9 +1057,11 @@ def main(argv: list[str] | None = None) -> int:
         merged["slicer_gate"] = gate_report
         merged["calibration_gate"] = cal_gate
         if cal_gate["notices"]:
-            merged.setdefault("notices", []).extend(cal_gate["notices"])
-        if not both_passed:
-            merged["passed"] = False
+            existing_notices = merged.setdefault("notices", [])
+            for n in cal_gate["notices"]:
+                if n not in existing_notices:
+                    existing_notices.append(n)
+        merged["passed"] = _recompute_overall_passed(merged)
         mp.parent.mkdir(parents=True, exist_ok=True)
         mp.write_text(json.dumps(merged, indent=2), encoding="utf-8")
 

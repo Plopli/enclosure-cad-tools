@@ -909,21 +909,28 @@ _XML_ESCAPE_TOKENS = ("&lt;", "&gt;", "&quot;", "&apos;", "&amp;", "&#")
 def plate_world_origin(
     plate_id: int,
     plate_size_mm: float = 256.0,
-    cols: int = BAMBU_PLATE_COLS,
+    cols: int | None = None,
+    total_plates: int | None = None,
 ) -> tuple[float, float]:
-    """Return `(x_offset, y_offset)` for a 1-indexed plate in Bambu Studio's 5-column 2D grid.
+    """Return `(x_offset, y_offset)` for a 1-indexed plate in Bambu Studio's 2D plate grid.
 
-    Matches `PartPlate.cpp`:
-    - `col = (plate_id - 1) % cols` -> `+col * (plate_size_mm * 1.20)`
-    - `row = (plate_id - 1) // cols` -> `-row * (plate_size_mm * 1.20)`
+    Matches Bambu Studio 2.9 `PartPlate.cpp`:
+    - When `cols` is omitted and `total_plates in (3, 4)`, uses a **2-column (2x2) grid**
+      so Plate 3 lands at `(0.0, -307.2)` and Plate 4 at `(307.2, -307.2)`.
+    - Otherwise uses a **5-column grid** (`col = (plate_id - 1) % 5`, `row = (plate_id - 1) // 5`).
+    - `stride = plate_size_mm * 1.20` (`307.20 mm` for a `256 x 256 mm` X1C bed).
     """
     if plate_id < 1:
         raise ValueError(f"plate_id must be >= 1, got {plate_id}")
-    if cols < 1:
-        raise ValueError(f"cols must be >= 1, got {cols}")
+    if cols is None:
+        eff_cols = 2 if (total_plates is not None and total_plates in (3, 4)) else BAMBU_PLATE_COLS
+    else:
+        eff_cols = int(cols)
+    if eff_cols < 1:
+        raise ValueError(f"cols must be >= 1, got {eff_cols}")
     stride = float(plate_size_mm) * BAMBU_PLATE_STRIDE_RATIO
     idx = plate_id - 1
-    return (idx % cols) * stride, -(idx // cols) * stride
+    return (idx % eff_cols) * stride, -(idx // eff_cols) * stride
 
 
 def validate_bambu_name(name: str, field: str = "name", ascii_only: bool = True) -> str:
