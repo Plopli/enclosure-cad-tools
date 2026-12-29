@@ -726,18 +726,46 @@ def _parse_3mf_item_world_bounds(zf: zipfile.ZipFile) -> dict[str, dict[str, flo
         if mpath in model_bboxes:
             obj_raw_bbox[oid] = model_bboxes[mpath]
 
+    oid_to_plate: dict[str, int] = {}
+    total_plates = 1
+    if "Metadata/model_settings.config" in zf.namelist():
+        try:
+            ms_root = ET.fromstring(zf.read("Metadata/model_settings.config"))
+            plates_el = ms_root.findall("plate")
+            total_plates = max(1, len(plates_el))
+            for pl_el in plates_el:
+                pid_str = next(
+                    (md.attrib.get("value", "") for md in pl_el.findall("metadata") if md.attrib.get("key") == "plater_id"),
+                    "",
+                )
+                if not pid_str.isdigit():
+                    continue
+                pid = int(pid_str)
+                for mi in pl_el.findall("model_instance"):
+                    mi_oid = next(
+                        (md.attrib.get("value", "") for md in mi.findall("metadata") if md.attrib.get("key") == "object_id"),
+                        "",
+                    )
+                    if mi_oid:
+                        oid_to_plate[mi_oid] = pid
+        except Exception:
+            pass
+
     world: dict[str, dict[str, float]] = {}
     for im in re.finditer(r'<item\s+[^>]*objectid="([^"]+)"[^>]*transform="([^"]+)"', m3d):
         oid = im.group(1)
         tf = [float(x) for x in im.group(2).split()]
         if len(tf) != 12 or oid not in obj_raw_bbox:
             continue
+        ox, oy = (0.0, 0.0)
+        if oid in oid_to_plate:
+            ox, oy = plate_world_origin(oid_to_plate[oid], X1C_BED_SIZE_MM, total_plates=total_plates)
         x0, x1, y0, y1, _z0, _z1 = obj_raw_bbox[oid]
         xs, ys = [], []
         for vx in (x0, x1):
             for vy in (y0, y1):
-                wx = tf[0] * vx + tf[3] * vy + tf[9]
-                wy = tf[1] * vx + tf[4] * vy + tf[10]
+                wx = tf[0] * vx + tf[3] * vy + tf[9] - ox
+                wy = tf[1] * vx + tf[4] * vy + tf[10] - oy
                 xs.append(wx)
                 ys.append(wy)
         cur = world.get(oid)
@@ -868,7 +896,8 @@ def patch_3mf_pla_engineering_plate(
                 "and purge lines were auto-bypassed — UNCHECK 'Flow Dynamics Calibration' when sending to X1C."
             )
 
-        with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        tmp_dst = dst.with_suffix(".3mf.patchtmp") if src == dst else dst
+        with zipfile.ZipFile(tmp_dst, "w", zipfile.ZIP_DEFLATED) as zout:
             wrote_ears = False
             for item in zin.infolist():
                 if item.filename == "Metadata/project_settings.config":
@@ -886,6 +915,8 @@ def patch_3mf_pla_engineering_plate(
                     "Metadata/brim_ear_points.txt",
                     ("\n".join(brim_ear_lines) + "\n").encode("utf-8"),
                 )
+    if src == dst:
+        os.replace(tmp_dst, dst)
 
     return {
         "output_3mf": dst.name,
