@@ -2357,14 +2357,21 @@ def _run_accessibility_gate(
     acc_checks: list[dict[str, Any]] = []
     acc_failures: list[str] = []
 
+    global_excludes = set(spec_dict.get("ignore_objects", [])) | set(
+        spec_dict.get("exclude_objects", [])
+    )
+
     for entry in corridors:
         cname = entry.get("name", "corridor")
         corridor = _build_corridor_solid(entry)
         c_bb = corridor.BoundBox
         if "target_objects" in entry and entry["target_objects"]:
-            target_names = [n for n in entry["target_objects"] if n in all_objs]
+            target_names = [
+                n for n in entry["target_objects"]
+                if n in all_objs and n not in global_excludes
+            ]
         else:
-            excludes = set(entry.get("exclude_objects", []))
+            excludes = set(entry.get("exclude_objects", [])) | global_excludes
             target_names = [n for n in all_objs if n not in excludes]
 
         max_col = 0.0
