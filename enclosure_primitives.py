@@ -3408,3 +3408,79 @@ def make_inter_tier_corner_riser(
     for pt in parts[1:]:
         riser = riser.fuse(pt)
     return riser
+
+
+def make_trapezoidal_thread_solid(
+    r_major: float,
+    r_minor: float,
+    pitch: float,
+    length: float,
+    internal: bool = False,
+    lead_in_chamfer: float = 0.60,
+    z0: float = 0.0,
+    steps_per_rev: int = 20,
+) -> Part.Shape:
+    """Build a bulletproof 45-degree-flank trapezoidal thread solid along +Z (`z0..z0+length`).
+
+    Uses 180-deg half-turn ruled lofts of exact radial 6-vertex profiles (zero Frenet twist,
+    zero multi-turn OpenCASCADE `BOPAlgo` boolean drops) offset 17 deg from 45-deg-rotated
+    cylinder seams. For external threads returns core fused with clipped ridges (+ optional
+    lead-in chamfers); for internal threads returns clipped groove cutter solid.
+    """
+    h = r_major - r_minor
+    crest_half = max(0.25, 0.5 * (pitch - 2.0 * h) - 0.20)
+    root_half = crest_half + h
+    if root_half * 2.0 >= pitch - 0.16:
+        root_half = 0.5 * pitch - 0.08
+        crest_half = max(0.15, root_half - h)
+
+    r_in = max(1.0, r_minor - 0.80)
+    z_start = z0 - 0.75 * pitch
+    total_z = length + 1.50 * pitch
+    n_half = int(math.ceil((total_z / pitch) * 2.0))
+    steps_per_half = max(8, steps_per_rev // 2)
+    ang_offset = math.radians(17.0)
+
+    def _section_wire(theta: float, zc: float) -> Part.Wire:
+        c, s = math.cos(theta), math.sin(theta)
+        pts = [
+            FreeCAD.Vector(r_in * c, r_in * s, zc - root_half),
+            FreeCAD.Vector(r_minor * c, r_minor * s, zc - root_half),
+            FreeCAD.Vector(r_major * c, r_major * s, zc - crest_half),
+            FreeCAD.Vector(r_major * c, r_major * s, zc + crest_half),
+            FreeCAD.Vector(r_minor * c, r_minor * s, zc + root_half),
+            FreeCAD.Vector(r_in * c, r_in * s, zc + root_half),
+            FreeCAD.Vector(r_in * c, r_in * s, zc - root_half),
+        ]
+        return Part.makePolygon(pts)
+
+    segs = []
+    for hi in range(n_half):
+        t0 = hi * 0.5 - (0.005 if hi > 0 else 0.0)
+        t1 = (hi + 1) * 0.5 + (0.005 if hi < n_half - 1 else 0.0)
+        wires = [
+            _section_wire(
+                ang_offset + 2.0 * math.pi * (t0 + (t1 - t0) * k / steps_per_half),
+                z_start + pitch * (t0 + (t1 - t0) * k / steps_per_half),
+            )
+            for k in range(steps_per_half + 1)
+        ]
+        segs.append(Part.makeLoft(wires, True, True))
+
+    thread = segs[0].multiFuse(segs[1:]) if len(segs) > 1 else segs[0]
+    clip = Part.makeCylinder(r_major + 1.0, length, FreeCAD.Vector(0, 0, z0), FreeCAD.Vector(0, 0, 1))
+    clip.rotate(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(0, 0, 1), 45.0)
+    thread = thread.common(clip)
+    if not internal:
+        core = Part.makeCylinder(r_minor, length, FreeCAD.Vector(0, 0, z0), FreeCAD.Vector(0, 0, 1))
+        core.rotate(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(0, 0, 1), 45.0)
+        out = core.fuse(thread)
+        if lead_in_chamfer > 0.0:
+            env = Part.makeCone(r_major - lead_in_chamfer, r_major + 0.2, lead_in_chamfer, FreeCAD.Vector(0, 0, z0), FreeCAD.Vector(0, 0, 1))
+            mid = Part.makeCylinder(r_major + 0.2, length - 2.0 * lead_in_chamfer, FreeCAD.Vector(0, 0, z0 + lead_in_chamfer), FreeCAD.Vector(0, 0, 1))
+            top = Part.makeCone(r_major + 0.2, r_major - lead_in_chamfer, lead_in_chamfer, FreeCAD.Vector(0, 0, z0 + length - lead_in_chamfer), FreeCAD.Vector(0, 0, 1))
+            ea = env.fuse(mid).fuse(top)
+            ea.rotate(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(0, 0, 1), 45.0)
+            out = out.common(ea)
+        return out
+    return thread

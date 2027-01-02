@@ -645,6 +645,21 @@ def cmd_check(args: argparse.Namespace) -> int:
                 report_base_dir=out_dir,
             )
 
+        # Gate 7: Automated helical thread integrity, STL parity, mating & G-code gate
+        thread_gate: dict[str, Any] | None = None
+        if getattr(args, "thread_spec", None) or getattr(args, "auto_threads", False):
+            _ensure_local_scripts_path()
+            import thread_verify
+
+            thread_gate = thread_verify.run_thread_gate(
+                spec_path=Path(args.thread_spec) if getattr(args, "thread_spec", None) else None,
+                project_dir=fcstd_path.parent if getattr(args, "auto_threads", False) else None,
+                fcstd_override=fcstd_path,
+                stl_dir_override=args.stl_dir,
+                step_dir_override=args.step_dir,
+                report_base_dir=out_dir,
+            )
+
         passed = (
             not manifold_failures
             and not collisions
@@ -664,6 +679,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             and (slice_visual_gate is None or bool(slice_visual_gate.get("passed", False)))
             and (fem_gate is None or bool(fem_gate.get("passed", False)))
             and (motion_gate is None or bool(motion_gate.get("passed", False)))
+            and (thread_gate is None or bool(thread_gate.get("passed", False)))
         )
         report = {
             "fcstd": _portable_fcstd_path(args.fcstd, out_path),
@@ -706,6 +722,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             report["fem_gate"] = fem_gate
         if motion_gate is not None:
             report["motion_gate"] = motion_gate
+        if thread_gate is not None:
+            report["thread_gate"] = thread_gate
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with out_path.open("w", encoding="utf-8") as fh:
@@ -723,6 +741,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             extra_summary.append(f"gate5_fem={'PASS' if fem_gate['passed'] else 'FAIL'}")
         if motion_gate is not None:
             extra_summary.append(f"gate6_motion={'PASS' if motion_gate['passed'] else 'FAIL'}")
+        if thread_gate is not None:
+            extra_summary.append(f"gate7_threads={'PASS' if thread_gate['passed'] else 'FAIL'}")
         extra_str = (", " + ", ".join(extra_summary)) if extra_summary else ""
         print(
             f"Verification {status}: {len(manifold_failures)} manifold errors, "
@@ -2505,6 +2525,13 @@ def main() -> int:
     # Gate 5 & Gate 6: FEM structural & full-cycle motion simulation gates
     p_chk.add_argument("--fem-spec", help="Gate 5: Path to verify_fem.json for Gmsh + CalculiX FEA gate.")
     p_chk.add_argument("--motion-spec", help="Gate 6: Path to verify_motion.json for full kinematic sweep gate.")
+    # Gate 7: Automated helical thread integrity, STL parity, mating & G-code gate
+    p_chk.add_argument("--thread-spec", help="Gate 7: Path to verify_threads.json for helical thread gate.")
+    p_chk.add_argument(
+        "--auto-threads",
+        action="store_true",
+        help="Gate 7: Auto-discover verify_threads.json or scan project for unverified helical threads.",
+    )
     p_chk.set_defaults(func=cmd_check)
 
     args = parser.parse_args()

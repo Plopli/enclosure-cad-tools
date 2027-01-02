@@ -1029,7 +1029,7 @@ def _recompute_overall_passed(merged: dict[str, Any]) -> bool:
             if isinstance(fv, dict) and fv.get("passed") is False:
                 core_ok = False
     gates_ok = True
-    for gk in ("slicer_gate", "calibration_gate", "slice_visual_gate", "fem_gate", "motion_gate"):
+    for gk in ("slicer_gate", "calibration_gate", "slice_visual_gate", "fem_gate", "motion_gate", "thread_gate"):
         blk = merged.get(gk)
         if isinstance(blk, dict) and blk.get("passed") is False:
             gates_ok = False
